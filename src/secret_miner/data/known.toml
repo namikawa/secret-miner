@@ -1,0 +1,158 @@
+# 既知形式の規則
+#
+# 各規則の項目:
+#   id           規則の ID（英小文字・数字・ハイフン）
+#   name         表示名
+#   kind         種類
+#   confidence   確度（"high" / "medium" / "low"）
+#   keywords     前置きのキーワード（英小文字）。どれも検査の単位に無ければ正規表現を実行しない
+#   regex        正規表現。re.ASCII で使う。量指定子には上限を付ける
+#   group        値にあたるグループの番号（0 は一致の全体）
+#   show_prefix  レポートで見せてよい接頭辞の長さ
+#
+# 正規表現の多くは gitleaks の規則（https://github.com/gitleaks/gitleaks 、
+# MIT ライセンス、Copyright (c) 2019 Zachary Rice）を出典にしている。各規則の
+# 「出典」に元の規則名を書く。ライセンスの全文は THIRD_PARTY_NOTICES.md にある。
+# 出典の規則から次の点を書き換えた。
+#   - 値の直後の条件（空白・引用符・行末など）は、「直後が ASCII の英数字でない」に置き換えた
+#   - 上限の無い量指定子に上限を付けた
+
+[[rules]]
+# 出典: gitleaks の private-key
+# JSON の文字列の中で改行が \n の 2 文字になったものも、同じ式で拾う
+id = "private-key"
+name = "秘密鍵（PEM）"
+kind = "秘密鍵"
+confidence = "high"
+keywords = ["-----begin"]
+regex = '''(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\s\S]{64,16384}?KEY(?: BLOCK)?-----'''
+group = 0
+show_prefix = 10
+
+[[rules]]
+# 出典: gitleaks の aws-access-token（接頭辞は AKIA と ASIA に絞った）
+# アクセスキー ID は単独では秘密ではないので、確度は「中」
+id = "aws-access-key-id"
+name = "AWS のアクセスキー ID"
+kind = "クラウドのキー"
+confidence = "medium"
+keywords = ["akia", "asia"]
+regex = '''\b(?:AKIA|ASIA)[A-Z2-7]{16}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 4
+
+[[rules]]
+# 出典: gitleaks の github-pat、github-oauth、github-app-token、
+# github-refresh-token、github-fine-grained-pat
+id = "github-token"
+name = "GitHub のトークン"
+kind = "開発系サービス"
+confidence = "high"
+keywords = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"]
+regex = '''\b(?:(?:ghp|gho|ghu|ghs|ghr)_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{82})(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 4
+
+[[rules]]
+# 出典: gitleaks の gitlab-pat（長さの上限を広げた）
+id = "gitlab-pat"
+name = "GitLab のアクセストークン"
+kind = "開発系サービス"
+confidence = "high"
+keywords = ["glpat-"]
+regex = '''\bglpat-[0-9A-Za-z_-]{20,300}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 6
+
+[[rules]]
+# 出典: gitleaks の slack-bot-token、slack-user-token、slack-legacy-token、
+# slack-legacy-workspace-token、slack-config-access-token、slack-config-refresh-token
+# （xox で始まる形を 1 つの式にまとめた）
+id = "slack-token"
+name = "Slack のトークン"
+kind = "業務・チャットのサービス"
+confidence = "high"
+keywords = ["xox"]
+regex = '''\b(?:xoxe\.)?xox[abeoprs]-[0-9A-Za-z-]{10,250}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 5
+
+[[rules]]
+# 出典: gitleaks の slack-webhook-url
+id = "slack-webhook-url"
+name = "Slack の Webhook の URL"
+kind = "Webhook の URL"
+confidence = "high"
+keywords = ["hooks.slack.com"]
+regex = '''(?:\bhttps?://)?\bhooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9+/]{43,56}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 23
+
+[[rules]]
+# 出典: gitleaks の gcp-api-key
+id = "google-api-key"
+name = "Google の API キー"
+kind = "クラウドのキー"
+confidence = "high"
+keywords = ["aiza"]
+regex = '''\bAIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 4
+
+[[rules]]
+# 出典: gitleaks の openai-api-key
+id = "openai-api-key"
+name = "OpenAI の API キー"
+kind = "AI のサービス"
+confidence = "high"
+keywords = ["t3blbkfj"]
+regex = '''\b(?:sk-(?:proj|svcacct|admin)-(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58})T3BlbkFJ(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58})|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20})(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 3
+
+[[rules]]
+# 出典: gitleaks の anthropic-api-key、anthropic-admin-api-key
+# （sk-ant- の後ろの種類と長さを広げた）
+id = "anthropic-api-key"
+name = "Anthropic の API キー"
+kind = "AI のサービス"
+confidence = "high"
+keywords = ["sk-ant-"]
+regex = '''\bsk-ant-[a-z0-9]{2,10}-[A-Za-z0-9_-]{80,200}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 7
+
+[[rules]]
+# 出典: gitleaks の stripe-access-token
+id = "stripe-key"
+name = "Stripe のキー"
+kind = "業務・チャットのサービス"
+confidence = "high"
+keywords = ["sk_live_", "sk_test_", "sk_prod_", "rk_live_", "rk_test_", "rk_prod_"]
+regex = '''\b(?:sk|rk)_(?:live|test|prod)_[0-9A-Za-z]{10,99}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 8
+
+[[rules]]
+# 出典: gitleaks の jwt
+# 期限の切れたものも多いので、確度は「中」
+id = "jwt"
+name = "JWT"
+kind = "JWT"
+confidence = "medium"
+keywords = ["eyj"]
+regex = '''\beyJ[A-Za-z0-9]{16,4096}\.ey[A-Za-z0-9/\\_-]{17,8192}\.(?:[A-Za-z0-9/\\_-]{10,4096}={0,2})?(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 3
+
+[[rules]]
+# 出典: gitleaks の curl-auth-header のうち Authorization ヘッダの部分
+# （curl の引数に限らず、ヘッダの書き方を拾うようにした）
+id = "authorization-header"
+name = "認証ヘッダ（Authorization）"
+kind = "認証ヘッダ"
+confidence = "high"
+keywords = ["authorization"]
+regex = '''\b(?i:authorization)["']?[ \t]{0,10}[:=][ \t]{0,10}["']?(?i:bearer|basic)[ \t]{1,10}([A-Za-z0-9._~+/-]{8,8192}={0,3})(?![A-Za-z0-9])'''
+group = 1
+show_prefix = 0

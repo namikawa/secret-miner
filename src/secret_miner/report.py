@@ -1,0 +1,415 @@
+"""同じ値のまとめ（7.3）、場所の示し方（7.2）、report.md と findings.json（8 章）。
+
+値の平文と、値から作ったハッシュは、どの出力にも書かない。出力する文字列は、すべて
+Masker を通してから書く。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from . import __version__
+from .detectors import Hit
+from .mask import Masker, literal
+from .rules import CONFIDENCE_LABEL, CONFIDENCE_RANK, Rule
+from .sources import FileRecord, Location
+
+STATUS_LABEL = {
+    "scanned": "検査済み",
+    "partial": "一部のみ検査",
+    "unscanned": "未検査",
+    "excluded": "除外",
+}
+
+COLUMN_NAME_MAX = 40
+_COLUMN_NAME_SYMBOLS = set("_- ()（）\u3000")
+
+LIMITATIONS = [
+    "「検出なし」は、認証情報が無いことの証明ではない。",
+    "このバージョンは、既知の形式（サービスごとに決まった接頭辞・形式を持つ値）だけを探す。"
+    "ラベルと値（`パスワード：…` の形など）、URL の中の認証情報、表の列はまだ検出しない。",
+    "LLM を使わないので、文脈全体を読んで判断することはしない。決まった手がかり"
+    "（形式、ラベル、表の構造、近くの語）の無い書き方は拾えない。",
+    "日本語の値は拾わない。",
+    "見出しの無い CSV では、列の見出しを手がかりにした検出が効かない。",
+    "画像、添付ファイル、Office、PDF の中身は見ない"
+    "（テキストか CSV に変換して渡したものだけを見る）。",
+    "JSON の `\\uXXXX` で書かれた日本語は、ラベルとして読めない。",
+    "値を分割したり符号化したりして書いたもの（間に空白を挟む、Base64 にする）は拾わない"
+    "（`Authorization: Basic` の形を除く）。",
+    "伏せ字は、検出しなかった英単語だけの値や日本語の値を伏せきれず、文脈や列名に残ることがある。"
+    "ファイル名やディレクトリ名に書かれた値は、検出できたものだけを伏せ、"
+    "検出できなかったものは場所の表示にそのまま出る。",
+    "EUC-JP と BOM の無い UTF-16 は自動では判定しない（設定で文字コードを指定する）。",
+    "CSV は 1 件ずつ読むが、1 件の大きさに比例したメモリを使う。",
+    "版の履歴や、削除済みの内容は見ない。データから消した値も、無効化するまでは有効なまま。",
+]
+
+
+@dataclass
+class Place:
+    location: Location
+    confidence: str
+    rule_ids: list[str]
+    context: str
+
+
+@dataclass
+class Finding:
+    number: int
+    confidence: str
+    rule: Rule
+    rule_ids: list[str]
+    masked: str
+    length: int
+    places: list[Place] = field(default_factory=list)
+
+
+@dataclass
+class ScanResult:
+    findings: list[Finding]
+    records: list[FileRecord]
+    fail_on: str
+    exit_code: int
+    started_at: datetime
+
+
+def group_findings(hits: list[Hit], masker: Masker) -> list[Finding]:
+    """同じ値（元の文字列から切り出した値）を 1 件にまとめ、確度の高い順に番号を付ける。"""
+    groups: dict[str, list[tuple[Place, Hit]]] = {}
+    for hit in hits:
+        place = Place(
+            location=hit.unit.location(hit.start),
+            confidence=hit.confidence,
+            rule_ids=list(hit.rule_ids),
+            context=masker.context(hit.unit, hit),
+        )
+        groups.setdefault(hit.value, []).append((place, hit))
+
+    findings: list[Finding] = []
+    for value, members in groups.items():
+        members.sort(key=lambda m: m[0].location.sort_key())
+        top_place, top_hit = max(members, key=lambda m: CONFIDENCE_RANK[m[0].confidence])
+        rule_ids: list[str] = []
+        for place, _ in members:
+            for rid in place.rule_ids:
+                if rid not in rule_ids:
+                    rule_ids.append(rid)
+        findings.append(
+            Finding(
+                number=0,
+                confidence=top_place.confidence,
+                rule=top_hit.rule,
+                rule_ids=rule_ids,
+                masked=masker.mask_value(value, top_hit.rule.show_prefix),
+                length=len(value),
+                places=[m[0] for m in members],
+            )
+        )
+    findings.sort(
+        key=lambda f: (
+            -CONFIDENCE_RANK[f.confidence],
+            f.rule.id,
+            f.places[0].location.sort_key(),
+            f.masked,
+        )
+    )
+    for number, finding in enumerate(findings, 1):
+        finding.number = number
+    return findings
+
+
+# ---------------------------------------------------------------------------
+# 場所と列名
+
+
+def column_name(location: Location, masker: Masker) -> str | None:
+    """列名を出してよければ名前を、それ以外は None を返す（7.1 の列名の規則）。"""
+    name = location.column_name
+    if name is None:
+        return None
+    name = name.strip()
+    ok = (
+        0 < len(name) <= COLUMN_NAME_MAX
+        and not any(c.isdigit() for c in name)
+        and all(c.isalpha() or c in _COLUMN_NAME_SYMBOLS for c in name)
+        and masker.mask_text(name) == name
+    )
+    return name if ok else None
+
+
+def column_label(location: Location, masker: Masker) -> str:
+    """列名を出してよければ「<名前> 列」、それ以外は「<番号> 列目」。"""
+    name = column_name(location, masker)
+    if name is not None:
+        return f"{name} 列"
+    return f"{location.column_index} 列目"
+
+
+def format_location(location: Location, masker: Masker) -> str:
+    path = masker.mask_text(location.path)
+    if location.kind == "csv":
+        return (
+            f"{path}  {location.row:,} 行目・{column_label(location, masker)}・"
+            f"{location.char:,} 文字目（ファイルの {location.start_line:,} 行目から）"
+        )
+    if location.kind == "path":
+        return f"{path}  （ファイルのパスの {location.char:,} 文字目）"
+    return f"{path}  {location.line:,} 行目・{location.column:,} 桁目"
+
+
+def file_messages(records: list[FileRecord], masker: Masker) -> list[str]:
+    """標準エラーに出す警告（一部のみ検査・未検査のファイルと、ファイルごとの警告）。"""
+    lines = []
+    for rec in records:
+        path = masker.mask_text(rec.path)
+        if rec.status in ("partial", "unscanned"):
+            reasons = "、".join(rec.reasons)
+            lines.append(f"警告: {path}: {STATUS_LABEL[rec.status]}（{reasons}）")
+        for warning in rec.warnings:
+            lines.append(f"警告: {path}: {warning}")
+    return lines
+
+
+# ---------------------------------------------------------------------------
+# Markdown
+
+
+_MD_SPECIAL = "\\`*_[]<>|~&"
+
+
+def md_escape(text: str) -> str:
+    """Markdown の記号をエスケープし、1 行にする（表の欄と箇条書きに使う）。"""
+    text = literal(text)
+    return "".join("\\" + c if c in _MD_SPECIAL else c for c in text)
+
+
+def _counts(findings: list[Finding]) -> dict[str, int]:
+    counts = {"high": 0, "medium": 0, "low": 0}
+    for finding in findings:
+        counts[finding.confidence] += 1
+    return counts
+
+
+def render_markdown(result: ScanResult, masker: Masker) -> str:
+    findings = result.findings
+    records = result.records
+    counts = _counts(findings)
+    inspected = [r for r in records if r.inspected]
+    partial = [r for r in records if r.status == "partial"]
+    unscanned = [r for r in records if r.status == "unscanned"]
+    excluded = [r for r in records if r.status == "excluded"]
+    warnings = [(r, w) for r in records for w in r.warnings]
+    total_bytes = sum(r.size for r in inspected)
+    threshold = CONFIDENCE_RANK[result.fail_on]
+    over = sum(1 for f in findings if CONFIDENCE_RANK[f.confidence] >= threshold)
+
+    lines = [
+        "# secret-miner のレポート",
+        "",
+        f"- 実行日時: {result.started_at.strftime('%Y-%m-%d %H:%M:%S')}",
+        f"- secret-miner の版: {__version__}",
+        f"- 基準（--fail-on）: {CONFIDENCE_LABEL[result.fail_on]} 以上",
+        f"- 終了コード: {result.exit_code}",
+        "",
+        "## 概要",
+        "",
+        f"- 検査したファイル: {len(inspected):,} 件"
+        f"（うち一部のみ検査 {len(partial):,} 件）、計 {total_bytes:,} バイト",
+        f"- 未検査のファイル: {len(unscanned):,} 件"
+        f"（このほか、バイナリなど想定内の除外 {len(excluded):,} 件）",
+        f"- 検出: {len(findings):,} 件（高 {counts['high']:,} 件・中 {counts['medium']:,} 件・"
+        f"低 {counts['low']:,} 件）。同じ値は 1 件にまとめている",
+        f"- 基準以上の確度の検出: {over:,} 件",
+        f"- 警告: {len(warnings):,} 件",
+        "",
+        "## 検出の一覧（確度の高い順）",
+        "",
+    ]
+    if findings:
+        lines += [
+            "| 番号 | 確度 | 種類 | 値（伏せ字） | 場所 | 前後の文脈 |",
+            "|---|---|---|---|---|---|",
+        ]
+        for f in findings:
+            first = f.places[0]
+            where = format_location(first.location, masker)
+            if len(f.places) > 1:
+                where += f" ほか {len(f.places) - 1:,} か所"
+            cells = [
+                f"#{f.number}",
+                CONFIDENCE_LABEL[f.confidence],
+                f.rule.name,
+                f.masked,
+                where,
+                first.context,
+            ]
+            lines.append("| " + " | ".join(md_escape(masker.mask_text(c)) for c in cells) + " |")
+        lines += ["", "### 場所の一覧", ""]
+        for f in findings:
+            title = f"#{f.number} {f.rule.name}（{CONFIDENCE_LABEL[f.confidence]}）"
+            lines += [f"#### {md_escape(title)}", ""]
+            for place in f.places:
+                where = format_location(place.location, masker)
+                rules = "・".join(place.rule_ids)
+                head = f"{where}（{CONFIDENCE_LABEL[place.confidence]}・{rules}）"
+                lines.append(f"- {md_escape(masker.mask_text(head))}")
+                lines.append(f"  - 文脈: {md_escape(masker.mask_text(place.context))}")
+            lines.append("")
+    else:
+        lines += ["検出はありません。", ""]
+
+    lines += ["## 未検査・一部のみ検査のファイルと警告", ""]
+    listed = [r for r in records if r.status != "scanned"]
+    if listed:
+        lines += ["| ファイル | 状態 | 理由 | 終了コードへの影響 |", "|---|---|---|---|"]
+        for rec in sorted(listed, key=lambda r: (r.status, r.path)):
+            affects = "なし" if rec.status == "excluded" else "あり（2）"
+            cells = [rec.path, STATUS_LABEL[rec.status], "、".join(rec.reasons), affects]
+            lines.append("| " + " | ".join(md_escape(masker.mask_text(c)) for c in cells) + " |")
+        lines.append("")
+    else:
+        lines += ["未検査・一部のみ検査のファイルはありません。", ""]
+    lines += ["### 警告", ""]
+    if warnings:
+        for rec, warning in warnings:
+            lines.append(f"- {md_escape(masker.mask_text(f'{rec.path}: {warning}'))}")
+    else:
+        lines.append("警告はありません。")
+    lines += ["", "## この検査で分からないこと", ""]
+    lines += [f"- {item}" for item in LIMITATIONS]
+    lines.append("")
+    # 規則の名前・ID や決まった文言も含め、組み立て終えた文書の全体から、検出した値を伏せる
+    return masker.mask_text("\n".join(lines))
+
+
+# ---------------------------------------------------------------------------
+# JSON
+
+
+def _location_json(location: Location, masker: Masker) -> dict:
+    data: dict = {"path": masker.mask_text(location.path), "kind": location.kind}
+    if location.kind == "text":
+        data.update(line=location.line, column=location.column)
+    elif location.kind == "csv":
+        data.update(
+            row=location.row,
+            column_index=location.column_index,
+            column_name=column_name(location, masker),
+            char=location.char,
+            start_line=location.start_line,
+        )
+    else:
+        data.update(char=location.char)
+    data["display"] = format_location(location, masker)
+    return data
+
+
+def render_json(result: ScanResult, masker: Masker) -> str:
+    findings = result.findings
+    records = result.records
+    counts = _counts(findings)
+    doc = {
+        "tool": "secret-miner",
+        "version": __version__,
+        "started_at": result.started_at.isoformat(timespec="seconds"),
+        "fail_on": result.fail_on,
+        "exit_code": result.exit_code,
+        "summary": {
+            "files_inspected": sum(1 for r in records if r.inspected),
+            "files_partial": sum(1 for r in records if r.status == "partial"),
+            "files_unscanned": sum(1 for r in records if r.status == "unscanned"),
+            "files_excluded": sum(1 for r in records if r.status == "excluded"),
+            "bytes_inspected": sum(r.size for r in records if r.inspected),
+            "findings": len(findings),
+            "by_confidence": counts,
+            "warnings": sum(len(r.warnings) for r in records),
+        },
+        "findings": [
+            {
+                "id": f"#{f.number}",
+                "confidence": f.confidence,
+                "kind": f.rule.kind,
+                "name": f.rule.name,
+                "rule_ids": f.rule_ids,
+                "masked_value": masker.mask_text(f.masked),
+                "length": f.length,
+                "locations": [
+                    {
+                        **_location_json(p.location, masker),
+                        "confidence": p.confidence,
+                        "rule_ids": p.rule_ids,
+                        "context": masker.mask_text(p.context),
+                    }
+                    for p in f.places
+                ],
+            }
+            for f in findings
+        ],
+        "files": [
+            {
+                "path": masker.mask_text(r.path),
+                "status": r.status,
+                "reasons": [masker.mask_text(x) for x in r.reasons],
+                "affects_exit_code": r.status in ("partial", "unscanned"),
+            }
+            for r in sorted(records, key=lambda r: (r.status, r.path))
+            if r.status != "scanned"
+        ],
+        "warnings": [
+            {"path": masker.mask_text(r.path), "message": masker.mask_text(w)}
+            for r in records
+            for w in r.warnings
+        ],
+    }
+    return json.dumps(_mask_values(doc, masker), ensure_ascii=False, indent=2) + "\n"
+
+
+def _mask_values(node: object, masker: Masker) -> object:
+    """辞書の値と配列の要素の文字列を、すべて Masker に通す（辞書のキーは通さない）。"""
+    if isinstance(node, dict):
+        return {key: _mask_values(value, masker) for key, value in node.items()}
+    if isinstance(node, list):
+        return [_mask_values(value, masker) for value in node]
+    if isinstance(node, str):
+        return masker.mask_text(node)
+    return node
+
+
+# ---------------------------------------------------------------------------
+# 書き出し
+
+
+def create_run_dir(out_dir: str, now: datetime) -> str:
+    """出力先の下に、日時の名前のディレクトリを権限 700 で作る。同じ名前があれば番号を付ける。"""
+    if not os.path.isdir(out_dir):
+        os.makedirs(out_dir, mode=0o700)
+        os.chmod(out_dir, 0o700)
+    base = os.path.join(out_dir, now.strftime("%Y%m%d-%H%M%S"))
+    path = base
+    suffix = 1
+    while True:
+        try:
+            os.mkdir(path, 0o700)
+            break
+        except FileExistsError:
+            suffix += 1
+            path = f"{base}-{suffix}"
+    os.chmod(path, 0o700)
+    return path
+
+
+def write_private(path: str, text: str) -> None:
+    """ファイルを umask によらず権限 600 で作って書く。"""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            fd = -1
+            f.write(text)
+    finally:
+        if fd != -1:
+            os.close(fd)
