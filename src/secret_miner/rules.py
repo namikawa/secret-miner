@@ -1,10 +1,13 @@
-"""規則ファイル（known.toml）と語の一覧（labels.toml）の読み込みと検査。"""
+"""規則ファイル（known.toml）と語の一覧（labels.toml）の読み込みと検査。
+
+利用者の規則ファイル（設定の `[rules]` の `files`）も読み、同梱の規則と語に足す。
+"""
 
 from __future__ import annotations
 
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import resources
 
 from .normalize import word_key
@@ -244,6 +247,7 @@ def parse_rules(doc: dict) -> list[Rule]:
         ok = (
             isinstance(item["name"], str)
             and isinstance(item["kind"], str)
+            and isinstance(item["confidence"], str)
             and item["confidence"] in CONFIDENCE_RANK
             and isinstance(item["keywords"], list)
             and item["keywords"]
@@ -309,3 +313,91 @@ def load_labels() -> Labels:
         id=words("id"),
         proximity=words("proximity"),
     )
+
+
+# 利用者の規則ファイルに書ける語の表（labels.toml と同じ表の名前）
+LABEL_TABLES = ("password", "secret", "id", "proximity")
+
+
+def _user_file(position: int) -> str:
+    return f"利用者の規則ファイル（[rules] の files の {position} 番目）"
+
+
+def _read_user_file(path: str, where: str) -> dict:
+    # メッセージには、ファイルのパスも中身も入れない（何番目のファイルかだけを示す）
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except FileNotFoundError:
+        raise RuleFileError(f"{where}が見つかりません") from None
+    except OSError as exc:
+        raise RuleFileError(f"{where}を読めません（{type(exc).__name__}）") from None
+    try:
+        return tomllib.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        raise RuleFileError(f"{where}を UTF-8 の TOML として読めません") from None
+
+
+def _user_words(doc: dict, table: str, where: str) -> frozenset[str]:
+    """語の表（`[password]` など）の words を、照らす形にそろえて返す。"""
+    body = doc[table]
+    if not isinstance(body, dict):
+        raise RuleFileError(f"{where}の [{table}] が表ではありません")
+    if not set(body) <= {"words"}:
+        # 知らないキーの名前は出さない。出すのは、このツールが決めた表の名前だけ
+        raise RuleFileError(f"{where}の [{table}] の中に使えないキーがあります")
+    words = body.get("words")
+    if not isinstance(words, list) or not words:
+        raise RuleFileError(f"{where}の [{table}] の words が正しくありません（空でない配列）")
+    keys = set()
+    for word in words:
+        key = word_key(word) if isinstance(word, str) else ""
+        if not key:
+            raise RuleFileError(
+                f"{where}の [{table}] の words が正しくありません（空でない文字列の配列）"
+            )
+        keys.add(key)
+    return frozenset(keys)
+
+
+def load_user_rules(
+    paths: list[str], rules: list[Rule], labels: Labels
+) -> tuple[list[Rule], Labels]:
+    """利用者の規則ファイルを files の順に読み、規則と語を足した写しを返す。
+
+    規則は、同梱の規則のあとに、ファイルの順・ファイルの中の順で並べる。語は word_key で
+    そろえてから、同梱の語の集合に足す。誤りがあれば RuleFileError を出す。メッセージには、
+    files の何番目のファイルかと、規則の ID（読めなければ番号）か、このツールが決めた表の
+    名前だけを入れる。
+    """
+    merged = list(rules)
+    taken = {rule.id for rule in rules}
+    added: dict[str, set[str]] = {table: set() for table in LABEL_TABLES}
+    for position, path in enumerate(paths, start=1):
+        where = _user_file(position)
+        doc = _read_user_file(path, where)
+        if not set(doc) <= {"rules", *LABEL_TABLES}:
+            raise RuleFileError(f"{where}に使えない表かキーがあります")
+        if not doc:
+            raise RuleFileError(f"{where}に規則も語もありません")
+        file_rules: list[Rule] = []
+        if "rules" in doc:
+            try:
+                file_rules = parse_rules(doc)
+            except RuleFileError as exc:
+                raise RuleFileError(f"{where}: {exc}") from None
+        for rule in file_rules:
+            if rule.id in taken:
+                raise RuleFileError(
+                    f"{where}: 規則の ID が、同梱の規則かほかの利用者の規則と重なっています: "
+                    f"{rule.id}"
+                )
+            taken.add(rule.id)
+        for table in LABEL_TABLES:
+            if table in doc:
+                added[table] |= _user_words(doc, table, where)
+        merged.extend(file_rules)
+    merged_labels = replace(
+        labels, **{table: getattr(labels, table) | added[table] for table in LABEL_TABLES}
+    )
+    return merged, merged_labels
