@@ -216,6 +216,7 @@ def test_argument_errors_do_not_echo_input(tmp_path, capsys, monkeypatch, argv):
             "エラー: 設定の [allowlist] の中に使えないキーがあります\n",
         ),
         (f'[output]\nfail_on = "{SECRET}"\n', "output.fail_on"),
+        (f'[output]\nfail_on = ["{SECRET}"]\n', "output.fail_on"),
         (f'[output]\ndir = ["{SECRET}"]\n', "output.dir"),
         (f'[scan]\nmax_text_mb = "{SECRET}"\n', "scan.max_text_mb"),
         (f'[scan]\nencoding = {{ "{SECRET}/**" = "{SECRET}" }}\n', "scan.encoding"),

@@ -12,6 +12,7 @@ import csv
 import json
 import random
 
+import pytest
 from fakes import FakeFactory, fragments
 from test_leak import assert_no_fragments, format_fragments, json_strings
 
@@ -126,4 +127,40 @@ def test_no_label_fragments_in_any_output(tmp_path, capsys, monkeypatch):
     assert_no_fragments(planted, outputs, format_fragments())
     for name, text in outputs.items():
         assert PIN not in text, name
+        assert not (fragments(phrase) & fragments(text)), name
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize("opener,closer", [("【", "】"), ("（", "）"), ('"', '"'), ("『", "』")])
+def test_wrapped_phrase_and_bare_repeat_are_masked(
+    tmp_path, capsys, monkeypatch, where, opener, closer
+):
+    """包んだ「合言葉」の値は包みを外して伏せ、包みの無い再掲も伏せる。"""
+    monkeypatch.chdir(tmp_path)
+    rng = random.Random(f"{opener}{where}")
+    phrase = "".join(rng.choice(_KANA) for _ in range(14))
+    body = f"合言葉：{opener}{phrase}{closer}\n再掲：{phrase}"
+    if where == "text":
+        (tmp_path / "a.md").write_text(body + "\n", encoding="utf-8")
+    else:
+        with open(tmp_path / "a.csv", "w", encoding="utf-8", newline="") as fh:
+            csv.writer(fh).writerows([["ID", "メモ"], ["alice", body]])
+
+    assert cli.main(["scan", ".", "--out", "out"]) == 0  # 確度「低」だけ
+    captured = capsys.readouterr()
+    (run_dir,) = list((tmp_path / "out").iterdir())
+    raw_json = (run_dir / "findings.json").read_text(encoding="utf-8")
+    doc = json.loads(raw_json)
+    (finding,) = doc["findings"]
+    assert (finding["confidence"], finding["length"]) == ("low", len(phrase))
+
+    outputs = {
+        "report.md": (run_dir / "report.md").read_text(encoding="utf-8"),
+        "findings.json": "\0".join(json_strings(doc)),
+        "findings.json(raw)": raw_json,
+        "stdout": captured.out,
+        "stderr": captured.err,
+    }
+    for name, text in outputs.items():
+        assert phrase not in text, name
         assert not (fragments(phrase) & fragments(text)), name

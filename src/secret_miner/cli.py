@@ -13,7 +13,7 @@ import os
 import re
 import sys
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from . import __version__
@@ -37,6 +37,7 @@ from .rules import (
     RuleFileError,
     load_known_rules,
     load_labels,
+    load_user_rules,
     unsupported_syntax,
 )
 from .sources import (
@@ -117,11 +118,12 @@ def build_parser() -> argparse.ArgumentParser:
 # ---------------------------------------------------------------------------
 # 設定
 
-_TABLES = ("scan", "detect", "output", "allowlist")
+_TABLES = ("scan", "detect", "output", "allowlist", "rules")
 _SCAN_KEYS = {"include", "exclude", "max_text_mb", "max_csv_field_mb", "encoding"}
 _DETECT_KEYS = {"meeting_passcode"}
 _OUTPUT_KEYS = {"dir", "fail_on"}
 _ALLOWLIST_KEYS = {"values", "paths"}
+_RULES_KEYS = {"files"}
 
 
 @dataclass
@@ -130,6 +132,8 @@ class Config:
     out_dir: str | None = None
     fail_on: str | None = None
     policy: Policy = Policy()
+    # 利用者の規則ファイルのパス（設定ファイルのあるディレクトリを起点にした後のもの）
+    rule_files: list[str] = field(default_factory=list)
 
 
 def _unknown_key(table: str | None) -> ConfigError:
@@ -189,7 +193,12 @@ def _regex_list(value: object, key: str) -> tuple[re.Pattern[str], ...]:
     return tuple(patterns)
 
 
-def parse_config(doc: dict) -> Config:
+def parse_config(doc: dict, base_dir: str = "") -> Config:
+    """設定を読んだ辞書から Config を作る。
+
+    base_dir は設定ファイルのあるディレクトリ。`[rules]` の `files` の相対パスの起点にする
+    （空ならカレントディレクトリ）。絶対パスはそのまま使い、`~` は展開しない。
+    """
     settings = ScanSettings()
     config = Config(scan=settings)
     for key in doc:
@@ -239,7 +248,7 @@ def parse_config(doc: dict) -> Config:
             raise ConfigError("設定の値が正しくありません（文字列）: output.dir")
         config.out_dir = output["dir"]
     if "fail_on" in output:
-        if output["fail_on"] not in CONFIDENCE_RANK:
+        if not isinstance(output["fail_on"], str) or output["fail_on"] not in CONFIDENCE_RANK:
             raise ConfigError(
                 "設定の値が正しくありません（high・medium・low のどれか）: output.fail_on"
             )
@@ -268,6 +277,16 @@ def parse_config(doc: dict) -> Config:
     if "paths" in allowlist:
         allow_paths = tuple(_glob_list(allowlist["paths"], "allowlist.paths"))
     config.policy = Policy(meeting, allow_values, allow_paths)
+
+    rules = doc.get("rules", {})
+    for key in rules:
+        if key not in _RULES_KEYS:
+            raise _unknown_key("rules")
+    if "files" in rules:
+        files = rules["files"]
+        if not isinstance(files, list) or not all(isinstance(v, str) and v for v in files):
+            raise ConfigError("設定の値が正しくありません（文字列の配列）: rules.files")
+        config.rule_files = [os.path.join(base_dir, v) for v in files]
     return config
 
 
@@ -291,7 +310,7 @@ def load_config(path: str | None) -> Config:
         doc = tomllib.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError):
         raise ConfigError(f"設定ファイルを UTF-8 の TOML として読めません（{where}）") from None
-    return parse_config(doc)
+    return parse_config(doc, os.path.dirname(path))
 
 
 # ---------------------------------------------------------------------------
@@ -366,8 +385,7 @@ def run_scan(args: argparse.Namespace) -> int:
     started_at = datetime.now()
     try:
         config = load_config(args.config)
-        rules = load_known_rules()
-        labels = load_labels()
+        rules, labels = load_user_rules(config.rule_files, load_known_rules(), load_labels())
     except (ConfigError, RuleFileError) as exc:
         _err(str(exc))
         return 2

@@ -230,20 +230,34 @@ def extract_after_id(norm: str, text: str, pos: int, *, particles: bool) -> Extr
     return extract_value(norm, text, at, particles=particles)
 
 
+def phrase_start(norm: str, pos: int) -> int:
+    """日本語の値の、包む記号（6.3 の 1）を外した先頭の位置。包みが無ければ pos。"""
+    if norm.startswith("**", pos):
+        return pos + 2
+    if pos < len(norm) and norm[pos] in WRAPPERS:
+        return pos + 1
+    return pos
+
+
 def extract_phrase(norm: str, pos: int) -> Extracted:
     """「合言葉」などに続く日本語の値を切り出す（6.7）。
 
-    区切りの後ろから、行末・句点・閉じ括弧までを値とする。「」と『』で包んだ値は包みを外す。
-    2〜20 文字で、言及を示す語（別途、後ほど、送り など）を含まないときだけ値とする。
+    区切りの後ろから、行末・句点・閉じ括弧までを値とする。包む記号（「」、『』、【】、括弧、
+    引用符、バッククォート、`**`）で包んだ値は、包みを外して中身を値とする。2〜20 文字で、
+    言及を示す語（別途、後ほど、送り など）を含まないときだけ値とする。
     """
     n = len(norm)
-    start = pos
-    stops = "。)]】」』" + _LINE_BREAKS
-    if start < n and norm[start] in "「『":
-        start += 1
+    start = phrase_start(norm, pos)
+    closer = None
+    if start != pos:
+        closer = "**" if norm.startswith("**", pos) else WRAPPERS[norm[pos]]
+        start = skip_spaces(norm, start)
     limit = min(n, start + 64)
+    stops = "。)]】」』" + _LINE_BREAKS
     end = start
     while end < limit and norm[end] not in stops:
+        if closer is not None and norm.startswith(closer, end):
+            break
         end += 1
     while end > start and norm[end - 1] in " \t\u00a0":
         end -= 1
