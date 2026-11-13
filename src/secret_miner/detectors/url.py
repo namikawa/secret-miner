@@ -41,6 +41,7 @@ def _rule(rule_id: str, name: str, kind: str, conf: str) -> Rule:
         pattern=_NO_PATTERN,
         group=0,
         show_prefix=0,
+        known_format=False,
     )
 
 

@@ -1,6 +1,8 @@
 """重なりのまとめ方と、まとめた後の除外（6.8）。
 
-- 同じ位置を複数の規則が拾ったときは 1 つにまとめる。確度の高い方を採り、根拠はすべて残す
+- 同じ位置を複数の規則が拾ったときは 1 つにまとめる。確度の高い方を採り、根拠はすべて残す。
+  表示に使う規則は、既知形式の規則があればそれにする（形式の手がかりと、見せてよい接頭辞を
+  残すため）。既知形式の規則どうし、検出器の規則どうしでは、確度の高い方の規則にする
 - 一方の値の区間が、もう一方の値の区間を含むときは、含む方（長い方）の 1 つにまとめ、含まれる方の
   規則の ID を根拠に足す。確度は高い方を採る（例: Google Chat の Webhook の URL の中の API キー）。
   表示に使う規則は含む方のままにする（含まれる方の規則の見せる接頭辞を、長い値に当てないため）
@@ -47,19 +49,29 @@ class Policy:
 def _absorb(kept: Hit, other: Hit, keep_rule: bool = False) -> None:
     """other の根拠を kept に足し、確度の高い方を kept に採る。
 
-    keep_rule が真なら、表示に使う規則（名前、種類、見せる接頭辞）は kept のままにする。
+    keep_rule が真なら、表示に使う規則（名前、種類、見せる接頭辞）は kept のままにする。偽なら、
+    既知形式の規則を、ラベル・URL・表の検出器の規則より先に採り、どちらも同じ側なら確度の
+    高い方の規則を採る。
     """
     for rule_id in other.rule_ids:
         if rule_id not in kept.rule_ids:
             kept.rule_ids.append(rule_id)
-    if CONFIDENCE_RANK[other.confidence] > CONFIDENCE_RANK[kept.confidence]:
-        if not keep_rule:
+    higher = CONFIDENCE_RANK[other.confidence] > CONFIDENCE_RANK[kept.confidence]
+    if not keep_rule:
+        if other.rule.known_format != kept.rule.known_format:
+            if other.rule.known_format:
+                kept.rule = other.rule
+        elif higher:
             kept.rule = other.rule
+    if higher:
         kept.confidence = other.confidence
 
 
 def merge_same_position(hits: list[Hit]) -> list[Hit]:
-    """同じ単位の同じ区間の候補を 1 つにまとめる。確度の高い方を採り、根拠はすべて残す。"""
+    """同じ単位の同じ区間の候補を 1 つにまとめる。確度の高い方を採り、根拠はすべて残す。
+
+    表示に使う規則は、既知形式の規則があればそれにする（_absorb）。
+    """
     merged: dict[tuple[int, int, int], Hit] = {}
     for hit in hits:
         key = (id(hit.unit), hit.start, hit.end)

@@ -652,11 +652,13 @@ def test_same_position_keeps_known_rule():
     ]
 
 
-def test_same_position_takes_higher_confidence():
+@pytest.mark.parametrize("template,label_id", [("PW: {v}", PW), ("token: {v}", SECRET)])
+def test_same_position_takes_higher_confidence_and_known_rule(template, label_id):
+    """確度は高い方（ラベルの「高」）を採り、表示には既知形式の規則を使う。根拠はすべて残す。"""
     jwt = F.jwt()  # 既知形式の確度は「中」
-    found = hits(text_unit(f"PW: {jwt.value}"))
+    found = hits(text_unit(template.format(v=jwt.value)))
     assert [(h.value, h.confidence, h.rule_ids, h.rule.id) for h in found] == [
-        (jwt.value, "high", ["jwt", PW], PW)
+        (jwt.value, "high", ["jwt", label_id], "jwt")
     ]
 
 
@@ -688,7 +690,7 @@ def test_cli_reports_label_values(tmp_path, scan):
     assert got == [
         ("high", "パスワード（ラベル）", [PW], "•••（12 文字・英大／英小／数字）"),
         ("high", "パスワード（ラベル）", [PW], "•••（14 文字・英大／英小／数字）"),
-        ("low", "パスワード（ラベル）", [PW], "•••（6 文字・記号）"),
+        ("low", "パスワード（ラベル）", [PW], "•••（6 文字・日本語など）"),
     ]
     kinds = {f["kind"] for f in doc["findings"]}
     assert kinds == {"ラベルと値"}

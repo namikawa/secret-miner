@@ -213,15 +213,16 @@ def extract_value(norm: str, text: str, pos: int, *, particles: bool) -> Extract
 def extract_after_id(norm: str, text: str, pos: int, *, particles: bool) -> Extracted:
     """`ID/PW：<ID>/<値>` の形で、ID の後ろの値を切り出す。
 
-    最初の並びに `/` があれば、その後ろを値とする。無ければ、空白（と `/`）を挟んだ次の並びを
-    値とする。次の並びが無ければ、値は無いとする（最初の並びは ID なので、値にしない）。
+    最初の並びに `/` があれば、その後ろ（空白を挟んでよい）を値とする。無ければ、空白（と `/`）を
+    挟んだ次の並びを値とする。次の並びが無ければ、値は無いとする（最初の並びは ID なので、
+    値にしない）。
     """
     match = _RUN_RE.match(norm, pos)
     if match is None:
         return extract_value(norm, text, pos, particles=particles)
     slash = norm.find("/", pos, match.end())
     if slash >= 0:
-        return extract_value(norm, text, slash + 1, particles=particles)
+        return extract_value(norm, text, skip_spaces(norm, slash + 1), particles=particles)
     at = skip_spaces(norm, match.end())
     if at < len(norm) and norm[at] == "/":
         at = skip_spaces(norm, at + 1)

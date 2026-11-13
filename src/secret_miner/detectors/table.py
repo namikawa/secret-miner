@@ -41,6 +41,7 @@ PASSWORD_RULE = Rule(
     pattern=_NO_PATTERN,
     group=0,
     show_prefix=0,
+    known_format=False,
 )
 SECRET_RULE = Rule(
     id="table-secret",
@@ -51,6 +52,7 @@ SECRET_RULE = Rule(
     pattern=_NO_PATTERN,
     group=0,
     show_prefix=0,
+    known_format=False,
 )
 
 # 横の並びで、ラベルの欄と値の欄の間に飛ばす空欄の数の上限

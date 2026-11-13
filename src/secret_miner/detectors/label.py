@@ -62,6 +62,7 @@ PASSWORD_RULE = Rule(
     pattern=_NO_PATTERN,
     group=0,
     show_prefix=0,
+    known_format=False,
 )
 SECRET_RULE = Rule(
     id="label-secret",
@@ -72,6 +73,7 @@ SECRET_RULE = Rule(
     pattern=_NO_PATTERN,
     group=0,
     show_prefix=0,
+    known_format=False,
 )
 
 # 語の照らし方の部品
@@ -299,11 +301,17 @@ def _note_end(norm: str, pos: int) -> int | None:
 
 
 def _skip_decorations(norm: str, pos: int, bracket: str | None) -> tuple[int, bool]:
-    """ラベルと区切り記号の間の飾りと注記を読み飛ばす。括弧で囲んだラベルの閉じ括弧を見たか返す。"""
+    """ラベルと区切り記号の間の飾りと注記を読み飛ばす。括弧で囲んだラベルの閉じ括弧を見たか返す。
+
+    括弧で囲んだラベルの閉じ括弧の後ろの `**`・`__` は、区切り記号が続くときだけ飾りとみなす
+    （`【暗証番号】**<値>**` の `**` は、値を包む記号として残す）。
+    """
     n = len(norm)
     closed = False
     for _ in range(16):
         if norm.startswith(("**", "__"), pos):
+            if closed and not _SEP_RE.match(norm, skip_spaces(norm, pos + 2)):
+                break
             pos += 2
             continue
         if pos >= n:
