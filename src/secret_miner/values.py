@@ -106,6 +106,8 @@ _CALL_RE = re.compile(
 _DOTTED_RE = re.compile(rf"({_IDENT})(?:\.{_IDENT})+", re.ASCII)
 # `%NAME%`（Windows の環境変数）
 _PERCENT_VAR_RE = re.compile(r"%[A-Za-z_][A-Za-z0-9_]*%", re.ASCII)
+# パーセントエンコードの 1 文字（`%2B`）
+_PERCENT_HEX_RE = re.compile(r"%[0-9A-Fa-f]{2}", re.ASCII)
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}")
 _PATH_RE = re.compile(r"(?:/|~/|\./|\.\./|[A-Za-z]:\\|\\\\)", re.ASCII)
 _DATE_RE = re.compile(
@@ -186,7 +188,10 @@ def is_template(value: str) -> bool:
     words = value_words()
     lower = value.lower()
     head = value[0]
-    if head in "<{%":
+    if head in "<{":
+        return True
+    # `%` で始まる値は、パーセントエンコード（`%2B…`）でなければひな形（`%(name)s` など）
+    if head == "%" and not _PERCENT_HEX_RE.match(value):
         return True
     if head == "$" and len(value) > 1 and (value[1] in "{(_" or _ascii_alpha(value[1])):
         return True

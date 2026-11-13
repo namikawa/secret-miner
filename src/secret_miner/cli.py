@@ -373,8 +373,9 @@ def scan_entry(
     file_stats = LabelStats() if stats is not None and not allowed_path else None
     for item in read_units(entry, settings, record):
         if item is RESET:
+            # 読み直す前に見つけた値（表の列だけで見つかる値を含む）は、伏せる値の一覧に残す
+            raw_hits.extend(pending)
             hits = []
-            raw_hits = []
             pending = []
             if file_stats is not None:
                 file_stats = LabelStats()

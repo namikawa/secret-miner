@@ -128,3 +128,35 @@ def test_no_url_and_table_fragments_in_any_output(tmp_path, capsys, monkeypatch)
         "stderr": captured.err,
     }
     assert_no_fragments(planted, outputs, format_fragments())
+
+
+def test_values_found_before_reread_are_masked(tmp_path, capsys, monkeypatch):
+    """引用符が崩れた CSV をテキストとして読み直しても、表の列だけで見つけた値は伏せる。"""
+    monkeypatch.chdir(tmp_path)
+    value = FakeFactory(seed=79).mixed(12)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / f"backup-{value}.csv").write_text(
+        f'ID,PW\nalice,{value}\n"broken\n', encoding="utf-8"
+    )
+    code = cli.main(["scan", "data", "--out", "out"])
+    captured = capsys.readouterr()
+    assert code == 2  # 一部のみ検査
+
+    (run_dir,) = list((tmp_path / "out").iterdir())
+    report = (run_dir / "report.md").read_text(encoding="utf-8")
+    raw_json = (run_dir / "findings.json").read_text(encoding="utf-8")
+    doc = json.loads(raw_json)
+    # 試験の前提: 読み直したファイルの警告がパスとともに出る
+    assert doc["files"][0]["status"] == "partial"
+    assert "警告: " in captured.err
+
+    outputs = {
+        "report.md": report,
+        "findings.json": "\0".join(json_strings(doc)),
+        "findings.json(raw)": raw_json,
+        "stdout": captured.out,
+        "stderr": captured.err,
+    }
+    for name, text in outputs.items():
+        assert value not in text, name
+    assert_no_fragments([(value, 0)], outputs)
