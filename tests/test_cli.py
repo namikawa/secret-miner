@@ -205,6 +205,7 @@ def test_argument_errors_do_not_echo_input(tmp_path, capsys, monkeypatch, argv):
         (f'{SECRET} = "x"\n', "エラー: 設定に使えない表かキーがあります\n"),
         (f'[detect]\nmeeting_passcode = "{SECRET}"\n', "設定に使えない表かキーがあります"),
         (f'[output]\nfail_on = "{SECRET}"\n', "output.fail_on"),
+        (f'[output]\nfail_on = ["{SECRET}"]\n', "output.fail_on"),
         (f'[output]\ndir = ["{SECRET}"]\n', "output.dir"),
         (f'[scan]\nmax_text_mb = "{SECRET}"\n', "scan.max_text_mb"),
         (f'[scan]\nencoding = {{ "{SECRET}/**" = "{SECRET}" }}\n', "scan.encoding"),

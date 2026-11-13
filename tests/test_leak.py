@@ -15,7 +15,7 @@ import pytest
 from fakes import Fake, FakeFactory, fragments, fullwidth
 
 from secret_miner import cli
-from secret_miner.rules import load_known_rules, parse_example
+from secret_miner.rules import load_known_rules, load_labels, load_user_rules, parse_example
 
 
 def json_strings(node) -> list[str]:
@@ -278,3 +278,121 @@ def test_contained_value_elsewhere_is_masked(tmp_path, capsys, monkeypatch, wher
     for name, text in outputs.items():
         assert key not in text, name
     assert_no_fragments([(key, 4), (url, 27)], outputs, format_fragments())
+
+
+# 利用者の規則ファイル（9 章）の規則。実在のサービスの形式ではない、試験用の形式
+USER_RULES = """
+[[rules]]
+id = "acme-token"
+name = "ACME のトークン"
+kind = "業務のサービス"
+confidence = "high"
+keywords = ["acme_"]
+regex = '''\\bacme_[A-Za-z0-9]{32}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 5
+source = "secret-miner"
+source_version = "-"
+example = "acme_{alnum:32}"
+
+[[rules]]
+id = "orbit-pass"
+name = "Orbit のパスコード"
+kind = "業務のサービス"
+confidence = "medium"
+keywords = ["orbit-pass="]
+regex = '''orbit-pass=([A-Za-z0-9]{20})(?![A-Za-z0-9])'''
+group = 1
+show_prefix = 0
+source = "secret-miner"
+source_version = "-"
+example = "orbit-pass={alnum:20}"
+
+[password]
+words = ["vaultcode", "合鍵"]
+
+[id]
+words = ["担当者コード"]
+"""
+
+
+def test_no_fragments_with_user_rules(tmp_path, capsys, monkeypatch):
+    """利用者の規則で検出した値も、すべての出力に断片を残さない（PR 5 の受け入れ基準 5）。"""
+    monkeypatch.chdir(tmp_path)
+    f = FakeFactory(seed=23)
+    (tmp_path / "conf").mkdir()
+    (tmp_path / "conf" / "my-rules.toml").write_text(USER_RULES, encoding="utf-8")
+    (tmp_path / "secret-miner.toml").write_text(
+        '[rules]\nfiles = ["conf/my-rules.toml"]\n', encoding="utf-8"
+    )
+    rules, _ = load_user_rules(["conf/my-rules.toml"], [], load_labels())
+    acme_rule, orbit_rule = rules
+
+    planted: list[tuple[str, int]] = []
+
+    def plant(fake: Fake) -> Fake:
+        planted.append((fake.value, fake.show_prefix))
+        return fake
+
+    def hidden() -> str:
+        value = f.undetected()
+        planted.append((value, 0))
+        return value
+
+    data = tmp_path / "data"
+    data.mkdir()
+    lines = []
+    for rule in (acme_rule, orbit_rule):
+        for _ in range(2):
+            fake = plant(f.for_rule(rule))
+            lines.append(f"{rule.name}は{fake.text}です。隣の値 {hidden()} と、{hidden()}")
+            lines.append(f"vaultcode: {fake.text} 合鍵：{hidden()}")
+            wide = fullwidth(fake.text)
+            lines.append(f"全角は{wide}です（{fullwidth(hidden())}）")
+            planted.append((fullwidth(fake.value), fake.show_prefix))
+        in_json = plant(f.for_rule(rule))
+        lines.append(json.dumps({"token": in_json.text, "memo": hidden()}))
+    (data / "notes.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # 表題の行の後に、利用者の語の見出しがある CSV
+    acme, orbit = plant(f.for_rule(acme_rule)), plant(f.for_rule(orbit_rule))
+    with open(data / "accounts.csv", "w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["顧客台帳"])
+        writer.writerow(["担当者コード", "合鍵", "メモ"])
+        writer.writerow([hidden(), acme.value, f"1行目\n{hidden()}\n{orbit.text}"])
+
+    # ファイル名に、利用者の規則で検出される値を置く
+    name_token = plant(f.for_rule(acme_rule))
+    (data / f"{name_token.value}.txt").write_text("本文に値は無い\n", encoding="utf-8")
+
+    code = cli.main(["scan", "data", "--out", "out"])
+    captured = capsys.readouterr()
+    assert code == 1, captured.err
+
+    (run_dir,) = list((tmp_path / "out").iterdir())
+    report = (run_dir / "report.md").read_text(encoding="utf-8")
+    doc = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
+
+    # 試験の前提: 利用者の規則で検出し、見出しの行が利用者の語で見つかっている
+    found_rules = {rid for finding in doc["findings"] for rid in finding["rule_ids"]}
+    assert found_rules == {"acme-token", "orbit-pass"}
+    # テキストの 4 件とその全角の 4 件（全角は別の値）、JSON 2 件、CSV 2 件、ファイル名 1 件
+    assert doc["summary"]["findings"] == 13
+    columns = {
+        loc["column_name"]
+        for finding in doc["findings"]
+        for loc in finding["locations"]
+        if loc["kind"] == "csv"
+    }
+    assert columns == {"合鍵", "メモ"}
+
+    outputs = {
+        "report.md": report,
+        "findings.json": "\0".join(json_strings(doc)),
+        "findings.json(raw)": (run_dir / "findings.json").read_text(encoding="utf-8"),
+        "stdout": captured.out,
+        "stderr": captured.err,
+    }
+    ignore = format_fragments() | fragments("acme_") | fragments("orbit-pass=")
+    assert_no_fragments(planted, outputs, ignore)
