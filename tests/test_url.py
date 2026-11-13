@@ -314,3 +314,44 @@ def test_cli_url_findings(tmp_path, scan):
     ]
     for value in (STRONG, other):
         assert value not in run.report
+
+
+# ---------------------------------------------------------------------------
+# パーセントエンコードで始まる値
+
+
+@pytest.mark.parametrize(
+    "template,rule_id,conf",
+    [
+        ("https://example.com/?sig={v}", SIGNATURE, "medium"),
+        ("https://example.com/?token={v}&x=1", CREDENTIAL, "high"),
+        ("https://alice:{v}@example.com/", PASSWORD, "high"),
+    ],
+)
+def test_percent_encoded_head_is_a_value(template, rule_id, conf):
+    value = "%2B" + F.mixed(16) + "%3D"
+    found = [(h.value, h.confidence, h.rule_ids) for h in hits(text_unit(template.format(v=value)))]
+    assert found == [(value, conf, [rule_id])]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://example.com/?token=%PASSWORD%",
+        "https://example.com/?token=%(password)s",
+        "https://alice:%(password)s@example.com/",
+        "PW: %(password)s",
+        "PW: %DB_PASS%",
+    ],
+)
+def test_percent_templates_are_dropped(text):
+    assert hits(text_unit(text)) == []
+
+
+def test_is_template_percent_forms():
+    from secret_miner.values import is_template
+
+    assert not is_template("%2BAbcdef1234567890%3D")
+    assert not is_template("%2f" + STRONG)
+    assert is_template("%PASSWORD%") and is_template("%ADMIN_PW%")
+    assert is_template("%(password)s") and is_template("%s")

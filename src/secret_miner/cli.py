@@ -362,8 +362,9 @@ def scan_entry(
     pending: list[Hit] = []
     for item in read_units(entry, settings, record):
         if item is RESET:
+            # 読み直す前に見つけた値（表の列だけで見つかる値を含む）は、伏せる値の一覧に残す
+            raw_hits.extend(pending)
             hits = []
-            raw_hits = []
             pending = []
             continue
         if isinstance(item, Row):

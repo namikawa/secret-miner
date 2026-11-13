@@ -383,3 +383,63 @@ def test_cookie_column_is_low(tmp_path):
     path = tmp_path / "a.csv"
     write_table(path, [["ID", "Cookie"], ["alice", f"session={S1}"]])
     assert rows_of(scan_table(path)) == [(2, 2, f"session={S1}", "low", [SECRET])]
+
+
+# ---------------------------------------------------------------------------
+# 表の値が URL なら、URL の検出器に任せる
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [["ID", "PW"], ["alice", "{url}"]],
+        [["項目", "値"], ["パスワード", "{url}"]],
+    ],
+)
+def test_url_in_table_is_left_to_url_detector(tmp_path, rows):
+    zoom = F.mixed(32) + ".1"
+    url = f"https://zoom.us/j/81234567890?pwd={zoom}"
+    path = tmp_path / "a.csv"
+    write_table(path, [[c.format(url=url) for c in r] for r in rows])
+    assert values_of(scan_table(path)) == [(zoom, "low", ["meeting-passcode"])]
+    assert scan_table(path, Policy(meeting_passcode="ignore")) == []
+
+
+def test_url_password_in_table(tmp_path):
+    path = tmp_path / "a.csv"
+    write_table(path, [["ID", "PW"], ["alice", f"https://alice:{S1}@example.com/"]])
+    assert values_of(scan_table(path)) == [(S1, "high", ["url-password"])]
+    text = markdown(["ID", "PW"], ["alice", f"postgres://app:{S2}@db.example.com/app"])
+    assert values_of(text_hits(text)) == [(S2, "high", ["url-password"])]
+
+
+# ---------------------------------------------------------------------------
+# Markdown の表の中のラベルの検出
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "| 項目 | 値 |\n|---|---|\n| PW | Username |",
+        "|PW|Password|\n|---|---|",
+        "|項目|値|\n|---|---|\n|PW|Token|",
+        "| ID | PW |\n|---|---|\n| PW | ID |",
+    ],
+)
+def test_markdown_label_words_are_not_values(text):
+    assert text_hits(text) == []
+
+
+def test_markdown_label_value_is_cut_at_cell():
+    """空白の無い行（`|PW|<値>|`）でも、値は欄の区切りの手前まで。ラベルと表の検出は 1 件になる。"""
+    text = f"|項目|値|\n|---|---|\n|PW|{S1}|"
+    assert values_of(text_hits(text)) == [(S1, "high", ["label-password", PW])]
+    # 切った値で確度を決め直す（`abcdefg|` は強いが、`abcdefg` は弱い）
+    weak = F.mixed(7, (LOWER,))
+    text = f"|項目|値|\n|---|---|\n|PW|{weak}|"
+    assert values_of(text_hits(text)) == [(weak, "medium", ["label-password", PW])]
+
+
+def test_markdown_weak_password_in_data_row_is_kept():
+    text = "| 項目 | 値 |\n|---|---|\n| PW | password |"
+    assert values_of(text_hits(text)) == [("password", "low", ["label-password", PW])]

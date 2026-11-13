@@ -22,9 +22,9 @@ import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-from ..extract import extract_value, skip_spaces
+from ..extract import extract_value, skip_spaces, url_spans
 from ..normalize import word_key
-from ..rules import Labels, Rule
+from ..rules import CONFIDENCE_RANK, Labels, Rule
 from ..sources import Row, Unit
 from ..values import MAX_VALUE, confidence, discard_reason, is_detect_like, is_weak_password
 from . import Hit
@@ -100,6 +100,11 @@ def is_header_word(value: str, matcher: Matcher, labels: Labels) -> bool:
     return matcher.cell_label(value, whole=True) is not None
 
 
+def _in_url(norm: str, pos: int) -> bool:
+    """pos が、norm の中の URL の範囲にあるか。"""
+    return "://" in norm and any(s <= pos < e for s, e in url_spans(norm))
+
+
 def _value_hit(
     cell: Cell, info: LabelInfo, matcher: Matcher, labels: Labels, *, header_row: bool
 ) -> Hit | None:
@@ -109,6 +114,9 @@ def _value_hit(
     text = cell.unit.text[cell.start : limit]
     ext = extract_value(norm, text, skip_spaces(norm, 0), particles=False)
     if ext.reason is not None:
+        return None
+    # URL の中で始まる値は、URL の検出器に任せる（ラベルと値の検出器と同じ扱い）
+    if _in_url(norm, ext.start):
         return None
     value = norm[ext.start : ext.end]
     if discard_reason(value, secret=info.secret, password=not info.secret) is not None:
@@ -212,21 +220,34 @@ def _line_end(norm: str, pos: int) -> int:
     return len(norm) if end < 0 else end
 
 
+# Markdown の表の行: 行の範囲、欄の範囲、欄の開始の位置、見出しの行か
+_MarkdownRow = tuple[int, int, list[tuple[int, int]], list[int], bool]
+
+
 @dataclass
 class MarkdownTables:
-    """Markdown の表の検出の結果。header_spans は見出しの行の範囲（開始の位置の順）。"""
+    """Markdown の表の検出の結果。rows は表の行（見出しの行とデータの行。開始の位置の順）。"""
 
     hits: list[Hit] = field(default_factory=list)
-    header_spans: list[tuple[int, int]] = field(default_factory=list)
+    rows: list[_MarkdownRow] = field(default_factory=list)
     _starts: list[int] = field(default_factory=list)
 
-    def add_header(self, start: int, end: int) -> None:
-        self.header_spans.append((start, end))
+    def add_row(self, start: int, end: int, cells: list[tuple[int, int]], is_header: bool) -> None:
+        self.rows.append((start, end, cells, [a for a, _ in cells], is_header))
         self._starts.append(start)
 
-    def in_header(self, pos: int) -> bool:
+    def cell_at(self, pos: int) -> tuple[int, bool] | None:
+        """pos を含む表の欄の終わりと、その行が見出しの行か。表の欄の中でなければ None。"""
         i = bisect.bisect_right(self._starts, pos) - 1
-        return i >= 0 and self.header_spans[i][0] <= pos < self.header_spans[i][1]
+        if i < 0:
+            return None
+        start, end, cells, cell_starts, is_header = self.rows[i]
+        if not start <= pos < end:
+            return None
+        j = bisect.bisect_right(cell_starts, pos) - 1
+        if j < 0 or not cells[j][0] <= pos < cells[j][1]:
+            return None
+        return cells[j][1], is_header
 
 
 def detect_markdown(unit: Unit, labels: Labels) -> MarkdownTables:
@@ -256,7 +277,7 @@ def detect_markdown(unit: Unit, labels: Labels) -> MarkdownTables:
         if len(head_cells) != len(sep_cells):
             continue
 
-        result.add_header(head_start, head_end)
+        result.add_row(head_start, head_end, head_cells, True)
         header = [unit.text[a:b] for a, b in head_cells]
         columns = _columns(_header_key(header), labels)
         rows = [(head_cells, True)]
@@ -265,7 +286,9 @@ def detect_markdown(unit: Unit, labels: Labels) -> MarkdownTables:
             end = _line_end(norm, line)
             if "|" not in norm[line:end] or not norm[line:end].strip():
                 break
-            rows.append((_split_cells(norm, line, end), False))
+            spans = _split_cells(norm, line, end)
+            result.add_row(line, end, spans, False)
+            rows.append((spans, False))
             line = end + 1
         pos = max(pos, line)
         for spans, is_header in rows:
@@ -275,17 +298,41 @@ def detect_markdown(unit: Unit, labels: Labels) -> MarkdownTables:
 
 
 def drop_header_words(hits: list[Hit], tables: MarkdownTables, labels: Labels) -> list[Hit]:
-    """Markdown の表の見出しの行で、ラベルの語か ID の語を値にした候補を除く。
+    """Markdown の表の中のラベルの検出を、表の決まりに合わせる。
 
-    `| PW | Password |` の `Password` のような、ラベルの検出器が見出しの語を値として拾ったもの。
+    値を、その欄の区切り（`|`）で切る（`|PW|Password|` の `Password|` を `Password` にする）。切った
+    値には除外をかけ直し、確度は元の確度と切った値の確度の低い方にする。そのうえで、ラベルの語と
+    ID の語を値にした検出を除く（`| PW | Password |`、`| PW | Username |`）。ただし、データの行の
+    既定値・弱いパスワードに見える値は残す（表の検出器と同じ）。
     """
-    if not tables.header_spans:
+    if not tables.rows:
         return hits
     matcher = matcher_for(labels)
     out = []
     for hit in hits:
-        value = hit.unit.norm[hit.start : hit.end]
-        if tables.in_header(hit.start) and is_header_word(value, matcher, labels):
+        found = tables.cell_at(hit.start)
+        if found is None:
+            out.append(hit)
             continue
+        cell_end, is_header = found
+        end = min(hit.end, cell_end)
+        value = hit.unit.norm[hit.start : end]
+        if not value:
+            continue
+        if is_header_word(value, matcher, labels) and (is_header or not is_weak_password(value)):
+            continue
+        if end != hit.end:
+            if value.isascii():
+                secret = hit.rule.id == "label-secret"
+                if discard_reason(value, secret=secret, password=not secret) is not None:
+                    continue
+                conf = confidence(value, strong_separator=True)
+                if CONFIDENCE_RANK[conf] > CONFIDENCE_RANK[hit.confidence]:
+                    conf = hit.confidence
+            elif len(value) >= 2:
+                conf = "low"  # 「合言葉」などに続く日本語の値
+            else:
+                continue
+            hit = Hit(hit.unit, hit.start, end, hit.rule, conf, list(hit.rule_ids))
         out.append(hit)
     return out
