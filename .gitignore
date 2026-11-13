@@ -1,0 +1,22 @@
+# 検査にかける実データの写し（機微な情報を含むためコミットしない）
+/input/
+
+# レポートの出力先（既定）
+secret-miner-reports/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+
+# OS
+.DS_Store
+
+# Claude Code のローカルファイル
+CLAUDE.md
+.claude/
