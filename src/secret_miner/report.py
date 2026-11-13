@@ -132,7 +132,8 @@ def group_findings(hits: list[Hit], masker: Masker) -> list[Finding]:
 def column_name(location: Location, masker: Masker) -> str | None:
     """列名を出してよければ名前を、それ以外は None を返す（7.1 の列名の規則）。"""
     name = location.column_name
-    if name is None:
+    # 両端の空白を含む値も照らせるよう、空白を除く前の名前でも、検出した値を含むかを見る
+    if name is None or masker.mask_text(name) != name:
         return None
     name = name.strip()
     ok = (
@@ -254,7 +255,7 @@ def render_markdown(result: ScanResult, masker: Masker) -> str:
         lines += ["", "### 場所の一覧", ""]
         for f in findings:
             title = f"#{f.number} {f.rule.name}（{CONFIDENCE_LABEL[f.confidence]}）"
-            lines += [f"#### {md_escape(title)}", ""]
+            lines += [f"#### {md_escape(masker.mask_text(title))}", ""]
             for place in f.places:
                 where = format_location(place.location, masker)
                 rules = "・".join(place.rule_ids)
