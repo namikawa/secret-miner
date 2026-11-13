@@ -1,4 +1,5 @@
-"""同じ値のまとめ（7.3）、場所の示し方（7.2）、report.md と findings.json（8 章）。
+"""同じ値のまとめ（7.3）、場所の示し方（7.2）、report.md と findings.json（8 章）、
+取りこぼしの集計の表示（12.1）。
 
 値の平文と、値から作ったハッシュは、どの出力にも書かない。出力する文字列は、すべて
 Masker を通してから書く。
@@ -16,6 +17,7 @@ from .detectors import Hit
 from .mask import Masker, literal
 from .rules import CONFIDENCE_LABEL, CONFIDENCE_RANK, Rule
 from .sources import FileRecord, Location
+from .stats import OUTCOME_LABEL, OUTCOMES, PATTERN_TOP, PATTERN_WIDTH, StatsSummary
 
 STATUS_LABEL = {
     "scanned": "検査済み",
@@ -25,6 +27,11 @@ STATUS_LABEL = {
 }
 
 COLUMN_NAME_MAX = 40
+# 表の検出の前後の文脈（同じ行の欄を並べたもの）: 値の欄でない欄から見せる文字数、行全体の長さの
+# 上限、欄の区切り
+ROW_CELL_WIDTH = 40
+ROW_CONTEXT_MAX = 400
+ROW_SEPARATOR = " / "
 _COLUMN_NAME_SYMBOLS = set("_- ()（）\u3000")
 
 LIMITATIONS = [
@@ -44,6 +51,8 @@ LIMITATIONS = [
     "JSON の `\\uXXXX` で書かれた日本語は、ラベルとして読めない。",
     "値を分割したり符号化したりして書いたもの（間に空白を挟む、Base64 にする）は拾わない"
     "（`Authorization: Basic` の形を除く）。",
+    "取りこぼしの集計は、ラベルの語が当たった箇所だけを数える。ラベルの無い書き方で拾えなかった値は、"
+    "集計に現れない。",
     "伏せ字は、検出しなかった英単語だけの値や日本語の値を伏せきれず、文脈や列名に残ることがある。"
     "ファイル名やディレクトリ名に書かれた値は、検出できたものだけを伏せ、"
     "検出できなかったものは場所の表示にそのまま出る。",
@@ -79,6 +88,7 @@ class ScanResult:
     fail_on: str
     exit_code: int
     started_at: datetime
+    label_stats: StatsSummary | None = None
 
 
 def group_findings(hits: list[Hit], masker: Masker) -> list[Finding]:
@@ -89,7 +99,9 @@ def group_findings(hits: list[Hit], masker: Masker) -> list[Finding]:
             location=hit.unit.location(hit.start),
             confidence=hit.confidence,
             rule_ids=list(hit.rule_ids),
-            context=masker.context(hit.unit, hit),
+            context=row_context(hit, masker)
+            if hit.row is not None
+            else masker.context(hit.unit, hit),
         )
         groups.setdefault(hit.value, []).append((place, hit))
 
@@ -144,6 +156,52 @@ def column_name(location: Location, masker: Masker) -> str | None:
         and masker.mask_text(name) == name
     )
     return name if ok else None
+
+
+def row_context(hit: Hit, masker: Masker) -> str:
+    """CSV・TSV の表の検出の前後の文脈: 同じ行の欄を左から「<列名>: <欄の文脈>」の形で並べる。
+
+    列名は 7.1 の列名の規則で出し（出せなければ列番号）、欄の中身は前後の文脈と同じ伏せ方で
+    伏せる。値の欄は値の前後 40 文字、ほかの欄は先頭の 40 文字までを見せる。空の欄は並べない。
+    行全体が上限を超えるときは、値の欄に近い欄から残し、省いたところに `…` を置く。
+    """
+    row = hit.row
+    assert row is not None
+    parts: list[str] = []
+    hit_index: int | None = None
+    for cell in row.cells:
+        if cell is None or not cell.text.strip():
+            continue
+        if cell is hit.unit:
+            content = masker.context(cell, hit)
+            hit_index = len(parts)
+        else:
+            content = masker.excerpt(cell, 0, min(len(cell.text), ROW_CELL_WIDTH))
+        name = column_name(cell.location(0), masker)
+        label = name if name is not None else f"{cell.column_index} 列目"
+        parts.append(f"{label}: {content}")
+    if hit_index is None:
+        return masker.context(hit.unit, hit)
+    keep = {hit_index}
+    for i in sorted(range(len(parts)), key=lambda i: (abs(i - hit_index), i)):
+        if i == hit_index:
+            continue
+        # 省略の `…` とその区切りを含めた、最後の長さで判定する
+        if len(_join_row(parts, keep | {i})) > ROW_CONTEXT_MAX:
+            break
+        keep.add(i)
+    return _join_row(parts, keep)
+
+
+def _join_row(parts: list[str], keep: set[int]) -> str:
+    """残す欄を並べ、省いた欄の続きを 1 つの `…` にしてつなぐ。"""
+    out: list[str] = []
+    for i, part in enumerate(parts):
+        if i in keep:
+            out.append(part)
+        elif not out or out[-1] != "…":
+            out.append("…")
+    return ROW_SEPARATOR.join(out)
 
 
 def column_label(location: Location, masker: Masker) -> str:
@@ -284,11 +342,86 @@ def render_markdown(result: ScanResult, masker: Masker) -> str:
             lines.append(f"- {md_escape(masker.mask_text(f'{rec.path}: {warning}'))}")
     else:
         lines.append("警告はありません。")
-    lines += ["", "## この検査で分からないこと", ""]
+    lines += [""]
+    lines += _stats_markdown(result.label_stats)
+    lines += ["## この検査で分からないこと", ""]
     lines += [f"- {item}" for item in LIMITATIONS]
     lines.append("")
     # 規則の名前・ID や決まった文言も含め、組み立て終えた文書の全体から、検出した値を伏せる
     return masker.mask_text("\n".join(lines))
+
+
+def _pattern_display(pattern: str) -> str:
+    """型の表示（report.md）。空白を `␣` にする（表の欄の前後の空白が消えないように）。"""
+    if not pattern:
+        return "（後ろに文字なし）"
+    return pattern.replace(" ", "␣")
+
+
+def _stats_markdown(stats: StatsSummary | None) -> list[str]:
+    lines = ["## 取りこぼしの集計", ""]
+    lines.append(
+        "ラベルと値の検出で、ラベルの語が当たった箇所ごとの結果。表と URL の検出、ファイルのパスは"
+        "数えない。値を採れなかった書き方を見つけるために使う。"
+    )
+    lines.append("")
+    if stats is None or stats.total == 0:
+        lines += ["ラベルが当たった箇所はありません。", ""]
+        return lines
+    outcomes = stats.outcomes
+    lines += [
+        f"- ラベルが当たった箇所: {stats.total:,} 件",
+        f"- {OUTCOME_LABEL['taken']}: {outcomes['taken']:,} 件",
+        f"- {OUTCOME_LABEL['no_value']}: {outcomes['no_value']:,} 件",
+        f"- 値を捨てた: {stats.discarded:,} 件",
+    ]
+    for key in OUTCOMES[2:]:
+        if outcomes[key]:
+            lines.append(f"  - {OUTCOME_LABEL[key]}: {outcomes[key]:,} 件")
+    lines += [
+        "",
+        f"### 値を採れなかった箇所の、ラベルの後ろ {PATTERN_WIDTH} 文字の型"
+        f"（件数の多い順に上位 {PATTERN_TOP}）",
+        "",
+    ]
+    if not stats.patterns:
+        lines += ["値を採れなかった箇所はありません。", ""]
+        return lines
+    lines += [
+        "値を採れなかった箇所（捨てた、値が無かった）の型だけを並べる（値を採った件数は、"
+        "上の件数で示す）。3 文字以上の ASCII の英数字・記号の並び（ラベルの語を除く）と、"
+        "検出した値は `•••` にしてある。改行は `⏎`、タブは `⇥`、空白は `␣` で示す。"
+        f"値を採れなかった箇所の型は、全部で {stats.pattern_kinds:,} 種類。",
+        "",
+        "| 番号 | 型 | 件数 | 内訳 |",
+        "|---|---|---|---|",
+    ]
+    for number, item in enumerate(stats.patterns, 1):
+        breakdown = "・".join(
+            f"{OUTCOME_LABEL[key]} {count:,}" for key, count in item.outcomes.items()
+        )
+        cells = [str(number), _pattern_display(item.pattern), f"{item.count:,}", breakdown]
+        lines.append("| " + " | ".join(md_escape(c) for c in cells) + " |")
+    lines.append("")
+    return lines
+
+
+def _stats_json(stats: StatsSummary | None) -> dict:
+    if stats is None:
+        stats = StatsSummary(0, dict.fromkeys(OUTCOMES, 0), [], 0)
+    return {
+        "labels": stats.total,
+        "taken": stats.outcomes["taken"],
+        "no_value": stats.outcomes["no_value"],
+        "discarded": stats.discarded,
+        "by_outcome": dict(stats.outcomes),
+        "pattern_width": PATTERN_WIDTH,
+        "pattern_kinds": stats.pattern_kinds,
+        "patterns": [
+            {"pattern": item.pattern, "count": item.count, "by_outcome": dict(item.outcomes)}
+            for item in stats.patterns
+        ],
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -369,6 +502,7 @@ def render_json(result: ScanResult, masker: Masker) -> str:
             for r in records
             for w in r.warnings
         ],
+        "label_stats": _stats_json(result.label_stats),
     }
     return json.dumps(_mask_values(doc, masker), ensure_ascii=False, indent=2) + "\n"
 

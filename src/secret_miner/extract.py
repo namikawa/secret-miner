@@ -28,7 +28,8 @@ def url_spans(norm: str) -> list[tuple[int, int]]:
     """文字列の中の URL（`<スキーム>://…`）の範囲を、開始の位置の順に返す。
 
     URL の終わりは、空白、日本語の文字、引用符、`<`、`>` の手前とする。末尾の `.`、`,`、`;` と、
-    URL の中に対応する `(` が無い `)` は、URL に含めない。文字列は書き換えない。
+    URL の中に対応する `(` が無い `)` は、URL に含めない。URL の直前が `**` で、URL の末尾も `**`
+    なら、末尾の `**` を URL に含めない（Markdown の太字）。文字列は書き換えない。
     """
     spans: list[tuple[int, int]] = []
     pos = 0
@@ -49,10 +50,14 @@ def url_spans(norm: str) -> list[tuple[int, int]]:
         end = _URL_TAIL_RE.match(norm, body).end()
         opens = norm.count("(", start, end)
         closes = norm.count(")", start, end)
+        bold = norm.startswith("**", max(0, start - 2), start)
         while end > body:
             last = norm[end - 1]
             if last in ".,;":
                 end -= 1
+            elif bold and end - 2 > body and norm.startswith("**", end - 2, end):
+                end -= 2
+                bold = False
             elif last == ")" and opens < closes:
                 end -= 1
                 closes -= 1
@@ -213,15 +218,16 @@ def extract_value(norm: str, text: str, pos: int, *, particles: bool) -> Extract
 def extract_after_id(norm: str, text: str, pos: int, *, particles: bool) -> Extracted:
     """`ID/PW：<ID>/<値>` の形で、ID の後ろの値を切り出す。
 
-    最初の並びに `/` があれば、その後ろを値とする。無ければ、空白（と `/`）を挟んだ次の並びを
-    値とする。次の並びが無ければ、値は無いとする（最初の並びは ID なので、値にしない）。
+    最初の並びに `/` があれば、その後ろ（空白を挟んでよい）を値とする。無ければ、空白（と `/`）を
+    挟んだ次の並びを値とする。次の並びが無ければ、値は無いとする（最初の並びは ID なので、
+    値にしない）。
     """
     match = _RUN_RE.match(norm, pos)
     if match is None:
         return extract_value(norm, text, pos, particles=particles)
     slash = norm.find("/", pos, match.end())
     if slash >= 0:
-        return extract_value(norm, text, slash + 1, particles=particles)
+        return extract_value(norm, text, skip_spaces(norm, slash + 1), particles=particles)
     at = skip_spaces(norm, match.end())
     if at < len(norm) and norm[at] == "/":
         at = skip_spaces(norm, at + 1)

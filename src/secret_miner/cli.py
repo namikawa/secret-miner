@@ -53,6 +53,7 @@ from .sources import (
     path_matches,
     read_units,
 )
+from .stats import LabelStats
 
 DEFAULT_OUT = "secret-miner-reports"
 DEFAULT_FAIL_ON = "medium"
@@ -321,13 +322,19 @@ def _err(message: str) -> None:
     print(f"エラー: {message}", file=sys.stderr)
 
 
-def detect_unit(unit: Unit, rules: list[Rule], labels: Labels) -> list[Hit]:
+def detect_unit(
+    unit: Unit, rules: list[Rule], labels: Labels, stats: LabelStats | None = None
+) -> list[Hit]:
     """検査の単位に、文字列の検出器（既知形式、ラベルと値、URL、Markdown の表）をかける。
 
     Markdown の表の見出しの行で、ラベルの語を値にしたラベルの検出（`| PW | Password |`）は捨てる。
-    表示するパス（kind が path）には、表の検出器をかけない。
+    表示するパス（kind が path）には、表の検出器をかけない。stats があれば、ラベルが当たった
+    箇所の結果を足す（取りこぼしの集計。表示するパスの単位は足さない）。
     """
-    label_hits = label.detect(unit, labels)
+    results = label.scan(unit, labels)
+    if stats is not None and unit.kind != "path":
+        stats.add(unit, results)
+    label_hits = [r.hit for r in results if r.hit is not None]
     found = known.detect(unit, rules) + url.detect(unit)
     if unit.kind == "path":
         return found + label_hits
@@ -349,29 +356,35 @@ def scan_entry(
     rules: list[Rule],
     labels: Labels,
     policy: Policy,
+    stats: LabelStats | None = None,
 ) -> tuple[list[Hit], list[Hit]]:
     """1 つのファイルを検査し、表示に使う検出と、まとめる前の検出（伏せる値の一覧に使う）を返す。
 
     CSV・TSV では、1 件の欄の検出と表の検出を、その件の Row を受け取ってからまとめる（同じ欄の
     同じ値を、ラベルと表の両方が拾ったときに 1 つにまとめるため）。許可リストのパスに当たる
-    ファイルも検査し、検出は伏せる値の一覧にだけ入れる。
+    ファイルも検査し、検出は伏せる値の一覧にだけ入れる。stats があれば、ラベルが当たった箇所の
+    結果を足す（許可リストのパスに当たるファイルは、検出を出さないので足さない）。
     """
     allowed_path = path_matches(policy.allow_paths, entry.display, entry.rel)
     hits: list[Hit] = []
     raw_hits: list[Hit] = []
     pending: list[Hit] = []
+    # 読み直し（RESET）で捨てられるよう、ファイルごとに集めてから stats に足す
+    file_stats = LabelStats() if stats is not None and not allowed_path else None
     for item in read_units(entry, settings, record):
         if item is RESET:
             # 読み直す前に見つけた値（表の列だけで見つかる値を含む）は、伏せる値の一覧に残す
             raw_hits.extend(pending)
             hits = []
             pending = []
+            if file_stats is not None:
+                file_stats = LabelStats()
             continue
         if isinstance(item, Row):
             pending.extend(table.detect_row(item, labels))
         else:
             assert isinstance(item, Unit)
-            pending.extend(detect_unit(item, rules, labels))
+            pending.extend(detect_unit(item, rules, labels, file_stats))
             if item.kind == "csv":
                 continue
         raw_hits.extend(pending)
@@ -379,6 +392,8 @@ def scan_entry(
         pending = []
     raw_hits.extend(pending)
     hits.extend(_settle(pending, policy, allowed_path))
+    if stats is not None and file_stats is not None:
+        stats.extend(file_stats)
     return hits, raw_hits
 
 
@@ -408,10 +423,12 @@ def run_scan(args: argparse.Namespace) -> int:
     hits: list[Hit] = []
     raw_hits: list[Hit] = []
     rels: dict[str, str] = {}
+    # 取りこぼしの集計（12.1）。型は、すべての検出が終わってから作る
+    stats = LabelStats()
     for entry in entries:
         rels[entry.display] = entry.rel
         record = FileRecord(path=entry.display, kind=entry.table or "text")
-        file_hits, file_raw_hits = scan_entry(entry, settings, record, rules, labels, policy)
+        file_hits, file_raw_hits = scan_entry(entry, settings, record, rules, labels, policy, stats)
         hits.extend(file_hits)
         raw_hits.extend(file_raw_hits)
         records.append(record)
@@ -438,7 +455,7 @@ def run_scan(args: argparse.Namespace) -> int:
     else:
         exit_code = 0
 
-    result = ScanResult(findings, records, fail_on, exit_code, started_at)
+    result = ScanResult(findings, records, fail_on, exit_code, started_at, stats.summarize(masker))
 
     # ここから後に出す文字列は、すべて検出した値を伏せてから出す
     def say(message: str, stream=sys.stdout) -> None:

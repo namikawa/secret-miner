@@ -4,7 +4,8 @@
 すべての検出器（既知形式、ラベルと値、URL、表）をかけて、改行の無い 100 万字の CSV の欄（英数字と
 記号が混ざり、規則の前置きのキーワード、ラベルの語と区切り記号、URL、表の区切りの `|` を含むもの）の
 所要時間が、10 万字のときの 10 倍程度に収まる（式によって急に遅くならない）ことを確かめる。時間の
-揺れで不安定にならないよう、比の上限は 15 倍にし、何回か測った最短の時間で比べる。
+揺れで不安定にならないよう、比の上限は 15 倍にし、何回か測った最短の時間で比べる。PR 3c からは、
+取りこぼしの集計（ラベルの結果の写しを集め、伏せてから型を作るところまで）も時間に含める。
 """
 
 from __future__ import annotations
@@ -19,8 +20,10 @@ from fakes import FakeFactory
 from secret_miner import cli
 from secret_miner.detectors import known, label, table, url
 from secret_miner.filters import merge_hits
+from secret_miner.mask import Masker
 from secret_miner.rules import load_known_rules, load_labels
 from secret_miner.sources import Entry, FileRecord, Row, ScanSettings, Unit, read_units
+from secret_miner.stats import LabelStats
 
 RULES = load_known_rules()
 LABELS = load_labels()
@@ -136,11 +139,17 @@ def csv_field(tmp_path, name: str, text: str) -> Unit:
     return field
 
 
-def detect_all(unit: Unit) -> list:
-    """すべての検出器をかける。欄の単位の検出に加え、その欄を「パスワード」の列の欄とした表の検出も。"""
-    found = cli.detect_unit(unit, RULES, LABELS)
+def detect_all(unit: Unit) -> tuple[list, int]:
+    """すべての検出器をかける。欄の単位の検出に加え、その欄を「パスワード」の列の欄とした表の検出も。
+
+    取りこぼしの集計も作り、まとめた検出と、集計の型の種類の数を返す。
+    """
+    stats = LabelStats()
+    found = cli.detect_unit(unit, RULES, LABELS, stats)
     found += table.detect_row(Row([unit], ["パスワード"], False), LABELS)
-    return merge_hits(found)
+    merged = merge_hits(found)
+    summary = stats.summarize(Masker(merged, LABELS.all_words, found))
+    return merged, summary.pattern_kinds
 
 
 def best_time(unit: Unit, repeat: int) -> tuple[float, int]:
@@ -148,7 +157,8 @@ def best_time(unit: Unit, repeat: int) -> tuple[float, int]:
     count = 0
     for _ in range(repeat):
         started = time.perf_counter()
-        count = len(detect_all(unit))
+        merged, _kinds = detect_all(unit)
+        count = len(merged)
         best = min(best, time.perf_counter() - started)
     return best, count
 
@@ -168,6 +178,8 @@ def test_million_chars_scale_linearly(tmp_path):
     assert any(r.hit for r in results) and any(r.reason for r in results)
     # 試験の前提: URL の検出器も値を拾う
     assert {h.rule.id for h in url.detect(small_unit)} >= {"url-credential", "meeting-passcode"}
+    # 試験の前提: 取りこぼしの集計の型ができる
+    assert detect_all(small_unit)[1] > 20
     small_time, small_hits = best_time(small_unit, 5)
     big_time, big_hits = best_time(big_unit, 2)
     assert small_hits > 0 and big_hits > small_hits

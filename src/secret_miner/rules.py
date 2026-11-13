@@ -83,6 +83,9 @@ class Rule:
     ignore_values: tuple[re.Pattern[str], ...] = ()
     # 値の形が決まっていない規則（認証ヘッダ、コマンドの引数）
     free_form: bool = False
+    # 既知形式の規則（同梱の known.toml と利用者の規則ファイルの規則）か。ラベル・URL・表の
+    # 検出器の規則は偽にする。同じ位置のまとめで、表示に使う規則を選ぶのに使う（6.8）
+    known_format: bool = True
 
     def ignored(self, value: str) -> bool:
         """値が ignore_values のどれかに当たれば True。"""

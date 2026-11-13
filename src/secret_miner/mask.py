@@ -6,6 +6,7 @@
 - 前後の文脈は、すべての検出が終わってから作る。元の単位の上で、検出した値の区間、今回
   検出したどれかの値と同じ文字列のすべての出現、伏せ字用の値らしい文字列（3 文字以上の
   ASCII の英数字・記号の並び。語の一覧の語は除く）を伏せてから、前後 40 文字に切る
+- 取りこぼしの集計の型（12.1）も、同じ伏せ方で伏せてから切る（window_pattern）
 """
 
 from __future__ import annotations
@@ -20,19 +21,45 @@ from .normalize import alnum_to_halfwidth, to_halfwidth, word_key
 from .sources import Unit
 
 CONTEXT_WIDTH = 40
+# 取りこぼしの集計の型で、伏せた区間に書く文字列
+# （長さは書かない。同じ書き方を 1 つの型に数えるため）
+PATTERN_MASK = "•••"
+
+
+_UPPER_RE = re.compile("[A-Z]")
+_LOWER_RE = re.compile("[a-z]")
+_DIGIT_RE = re.compile("[0-9]")
+_ASCII_SYMBOL_RE = re.compile("[\\x00-\\x2f\\x3a-\\x40\\x5b-\\x60\\x7b-\\x7f]")
+_NON_ASCII_RE = re.compile("[^\\x00-\\x7f]")
 
 
 def char_classes(value: str) -> str:
+    """値の文字の種類（英大／英小／数字／記号／日本語など）。
+
+    全角の英数字・記号は半角として数える。ASCII でない文字のうち、文字（Unicode の分類が L で
+    始まるもの。ひらがな・カタカナ・漢字など）は「日本語など」と数え、それ以外（`●`、`・` など）は
+    「記号」と数える。
+    """
     norm = to_halfwidth(value)
+    symbol = _ASCII_SYMBOL_RE.search(norm) is not None
+    letter = False
+    if not norm.isascii():
+        for c in set(_NON_ASCII_RE.findall(norm)):
+            if unicodedata.category(c).startswith("L"):
+                letter = True
+            else:
+                symbol = True
     names = []
-    if any("A" <= c <= "Z" for c in norm):
+    if _UPPER_RE.search(norm):
         names.append("英大")
-    if any("a" <= c <= "z" for c in norm):
+    if _LOWER_RE.search(norm):
         names.append("英小")
-    if any("0" <= c <= "9" for c in norm):
+    if _DIGIT_RE.search(norm):
         names.append("数字")
-    if any(not ("A" <= c <= "Z" or "a" <= c <= "z" or "0" <= c <= "9") for c in norm):
+    if symbol:
         names.append("記号")
+    if letter:
+        names.append("日本語など")
     return "／".join(names)
 
 
@@ -70,6 +97,23 @@ def _merge(intervals: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:
     return merged
 
 
+def _subtract(start: int, end: int, intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """[start, end) から intervals の区間を除いた残りの区間。"""
+    pieces = [(start, end)]
+    for vs, ve in intervals:
+        next_pieces = []
+        for ps, pe in pieces:
+            if ve <= ps or vs >= pe:
+                next_pieces.append((ps, pe))
+                continue
+            if ps < vs:
+                next_pieces.append((ps, vs))
+            if ve < pe:
+                next_pieces.append((ve, pe))
+        pieces = next_pieces
+    return pieces
+
+
 # 索引のかぎ（値の末尾の文字数）と、索引に入れる値の長さの上限。上限を超える値は 1 つずつ探す
 # （索引で探す範囲が、索引に入れた値の最大の長さだけ前後に広がるため）
 _KEY_LEN = 3
@@ -94,6 +138,9 @@ def _collect(
             found.append((start, end, prefix))
         i = region.find(value, i + 1)
 
+
+# 並びの索引を持っておく単位の文字数の合計の上限
+_RUNS_CACHE_CHARS = 1_000_000
 
 # この長さ以上の並びだけを索引に入れる。短い並びの端は、その場で数えて探す
 _LONG_RUN = 256
@@ -226,7 +273,8 @@ class Masker:
         # 見せる接頭辞に含まれうる短い値（接頭辞を見せてよいかの確認に使う）
         self._short_values = [v for v in prefixes if len(v) <= longest_prefix]
         self._label_words = label_words
-        self._runs_cache: _UnitRuns | None = None
+        self._runs_cache: dict[int, _UnitRuns] = {}
+        self._runs_cache_chars = 0
         # 単位ごとの候補（開始の位置の順）。文脈を作るときに、窓にかかる候補だけを探すため
         by_unit: dict[int, list[Hit]] = {}
         for hit in hits:
@@ -287,19 +335,37 @@ class Masker:
         return "".join(out)
 
     def _runs(self, unit: Unit) -> _UnitRuns:
-        """検査の単位の並びの索引（直前に使った単位のものを使い回す）。"""
-        cached = self._runs_cache
+        """検査の単位の並びの索引（最近使った単位のものを使い回す）。
+
+        表の行の文脈では、同じ行の欄を順に使うので、いくつかの単位の索引を持っておく。持つ量は、
+        単位の文字数の合計で抑える（大きな単位の写しを、いくつも持たないため）。
+        """
+        cache = self._runs_cache
+        cached = cache.get(id(unit))
         if cached is None or cached.unit is not unit:
+            size = len(unit.text)
+            if self._runs_cache_chars + size > _RUNS_CACHE_CHARS:
+                cache.clear()
+                self._runs_cache_chars = 0
             cached = _UnitRuns(unit, self._label_words)
-            self._runs_cache = cached
+            cache[id(unit)] = cached
+            self._runs_cache_chars += size
         return cached
 
     def context(self, unit: Unit, hit: Hit) -> str:
         """候補の前後の文脈を、伏せてから前後 40 文字に切って返す。"""
+        n = len(unit.text)
+        return self.excerpt(
+            unit, max(0, hit.start - CONTEXT_WIDTH), min(n, hit.end + CONTEXT_WIDTH)
+        )
+
+    def excerpt(self, unit: Unit, ws: int, we: int) -> str:
+        """検査の単位の [ws, we) を、前後の文脈と同じ伏せ方で伏せてから切り出して返す。
+
+        単位の先頭・末尾まで届かないときは、その側に `…` を付ける。
+        """
         text, norm = unit.text, unit.norm
         n = len(text)
-        ws = max(0, hit.start - CONTEXT_WIDTH)
-        we = min(n, hit.end + CONTEXT_WIDTH)
 
         starts, unit_hits, longest = self._unit_hits.get(id(unit), ([], [], 0))
         lo = bisect.bisect_left(starts, ws - longest)
@@ -322,19 +388,7 @@ class Masker:
         runs = self._runs(unit)
         for rs, re_ in runs.runs_in(ws, we):
             # 値の区間を除いた残りを、それぞれ伏せる
-            pieces = [(rs, re_)]
-            for vs, ve, _ in values:
-                next_pieces = []
-                for ps, pe in pieces:
-                    if ve <= ps or vs >= pe:
-                        next_pieces.append((ps, pe))
-                        continue
-                    if ps < vs:
-                        next_pieces.append((ps, vs))
-                    if ve < pe:
-                        next_pieces.append((ve, pe))
-                pieces = next_pieces
-            for ps, pe in pieces:
+            for ps, pe in _subtract(rs, re_, [(vs, ve) for vs, ve, _ in values]):
                 masks.extend(runs.piece_masks(ps, pe))
         masks.sort()
 
@@ -351,4 +405,56 @@ class Masker:
             parts.append(literal(text[pos:we]))
         if we < n:
             parts.append("…")
+        return "".join(parts)
+
+    def window_pattern(
+        self, text: str, start: int, end: int, *, cut_head: bool, cut_tail: bool
+    ) -> str:
+        """取りこぼしの集計の型。text の [start, end) を、伏せてから切り出して返す。
+
+        text は、検査の単位のうち、窓 [start, end) の前後に余白を付けた範囲の写し。伏せ方は
+        前後の文脈と同じで、今回検出したどれかの値と同じ文字列の出現（検出した値の区間を含む）と、
+        伏せ字用の値らしい文字列の並びを、窓に切る前に伏せる。伏せた区間は、長さを書かずに
+        PATTERN_MASK にする（続けて伏せた区間は 1 つにする）。改行は `⏎`、タブは `⇥` にする。
+
+        cut_head・cut_tail が真なら、写しの先頭・末尾の外にも単位が続いている。その端にかかる
+        並びは全体を見られないので、検出した値の区間で分かれた断片も含めて、ラベルの語の例外を
+        かけずに、写しの中の部分をすべて伏せる。
+        """
+        unit = Unit(text, "", "text")
+        n = len(text)
+        values = [
+            (s, e)
+            for s, e, _ in _merge(
+                [(s, e, "") for s, e, _ in self._occurrences(unit.norm, start, end)]
+            )
+        ]
+        masks = list(values)
+        runs = _UnitRuns(unit, self._label_words)
+        for rs, re_ in runs.runs_in(start, end):
+            # 写しの端にかかる並びは、分ける前の並びで判定し、検出した値の区間を除いた残りの
+            # 断片もすべて伏せる（写しの外に続く部分に、検出した値があるかもしれないため）
+            at_edge = (cut_head and rs == 0) or (cut_tail and re_ == n)
+            for ps, pe in _subtract(rs, re_, values):
+                if at_edge:
+                    masks.append((ps, pe))
+                else:
+                    masks.extend((ms, me) for ms, me, _ in runs.piece_masks(ps, pe))
+
+        masked = [False] * (end - start)
+        for ms, me in masks:
+            for i in range(max(ms, start), min(me, end)):
+                masked[i - start] = True
+        parts: list[str] = []
+        i = 0
+        width = end - start
+        while i < width:
+            j = i
+            while j < width and masked[j] == masked[i]:
+                j += 1
+            if masked[i]:
+                parts.append(PATTERN_MASK)
+            else:
+                parts.append(literal(text[start + i : start + j].replace("\t", "⇥")))
+            i = j
         return "".join(parts)

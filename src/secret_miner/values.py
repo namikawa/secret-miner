@@ -272,12 +272,25 @@ def is_short_digits(value: str) -> bool:
 # 除外と確度
 
 
-def free_form_reason(value: str) -> Reason | None:
-    """値の形が決まっていない既知形式の規則の値にかける除外（伏せ字・空欄と、ひな形）。"""
+def _masked_or_template(value: str) -> Reason | None:
+    """伏せ字・空欄と、ひな形・変数の参照・コードの式。"""
     if is_masked(value):
         return Reason.MASKED
     if is_template(value):
         return Reason.TEMPLATE
+    return None
+
+
+def free_form_reason(value: str) -> Reason | None:
+    """値の形が決まっていない既知形式の規則の値にかける除外（伏せ字・空欄、ひな形、4 文字未満）。
+
+    `mysql -p;` の `;` や `curl -u a:b` の `b` のような、値でない短い文字を拾わないため。
+    """
+    reason = _masked_or_template(value)
+    if reason is not None:
+        return reason
+    if len(value) < MIN_VALUE:
+        return Reason.TOO_SHORT
     return None
 
 
@@ -287,7 +300,7 @@ def discard_reason(value: str, *, secret: bool, password: bool) -> Reason | None
     value は全角を半角にした写しから切り出した値。secret はシークレット系のラベルの値か、
     password はパスワード系のラベルの値か（3 桁の数字を残すかどうかに使う）。
     """
-    reason = free_form_reason(value)
+    reason = _masked_or_template(value)
     if reason is not None:
         return reason
     if is_descriptive(value):
