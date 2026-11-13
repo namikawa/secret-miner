@@ -1,16 +1,47 @@
-"""重なりのまとめ方（6.8）。
+"""重なりのまとめ方と、まとめた後の除外（6.8）。
 
 - 同じ位置を複数の規則が拾ったときは 1 つにまとめる。確度の高い方を採り、根拠はすべて残す
 - 一方の値の区間が、もう一方の値の区間を含むときは、含む方（長い方）の 1 つにまとめ、含まれる方の
   規則の ID を根拠に足す。確度は高い方を採る（例: Google Chat の Webhook の URL の中の API キー）。
   表示に使う規則は含む方のままにする（含まれる方の規則の見せる接頭辞を、長い値に当てないため）
 - 区間が一部だけ重なる（どちらも他方を含まない）ときは、両方を残す
+- まとめた後に、会議のパスコードを「低」のままにし（設定で出さないとしたときは消し）、許可リストの
+  値に当たる検出を消す（apply_policy）。消した値も、伏せる値の一覧には残す（呼び出す側で、まとめる
+  前の検出を伏せる値の一覧に入れる）
 """
 
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass
+
 from .detectors import Hit
+from .detectors.url import MEETING_RULE
+from .normalize import to_halfwidth
 from .rules import CONFIDENCE_RANK
+
+MEETING_REPORT = "report"
+MEETING_IGNORE = "ignore"
+
+
+@dataclass(frozen=True)
+class Policy:
+    """まとめた後の除外の設定（9 章の `[detect]` と `[allowlist]`）。
+
+    meeting_passcode は "report"（「低」で出す）か "ignore"（出さない）。allow_values は値に
+    `search` で照らす正規表現（全角の英数字・記号を半角にした値に照らす）、allow_paths は
+    検出を出さないパスの glob（`[scan]` の `exclude` と同じ照らし方。呼び出す側でかける）。
+    """
+
+    meeting_passcode: str = MEETING_REPORT
+    allow_values: tuple[re.Pattern[str], ...] = ()
+    allow_paths: tuple[re.Pattern[str], ...] = ()
+
+    def allowed_value(self, value: str) -> bool:
+        if not self.allow_values:
+            return False
+        norm = to_halfwidth(value)
+        return any(p.search(norm) for p in self.allow_values)
 
 
 def _absorb(kept: Hit, other: Hit, keep_rule: bool = False) -> None:
@@ -68,3 +99,23 @@ def merge_contained(hits: list[Hit]) -> list[Hit]:
 def merge_hits(hits: list[Hit]) -> list[Hit]:
     """同じ位置のまとめと、含まれる区間のまとめをかける。"""
     return merge_contained(merge_same_position(hits))
+
+
+def apply_policy(raw: list[Hit], merged: list[Hit], policy: Policy) -> list[Hit]:
+    """まとめた後の検出（merged）に、会議のパスコードの扱いと許可リストの値をかける。
+
+    raw は、まとめる前の検出（会議のパスコードの位置を知るために使う）。会議のパスコードの位置の
+    検出は、ほかの規則と同じ位置でまとめられていても「低」にし、表示の規則を会議のパスコードにする。
+    """
+    meeting = {(id(h.unit), h.start, h.end) for h in raw if h.rule.id == MEETING_RULE.id}
+    out: list[Hit] = []
+    for hit in merged:
+        if meeting and (id(hit.unit), hit.start, hit.end) in meeting:
+            if policy.meeting_passcode == MEETING_IGNORE:
+                continue
+            hit.confidence = "low"
+            hit.rule = MEETING_RULE
+        if policy.allowed_value(hit.value):
+            continue
+        out.append(hit)
+    return out

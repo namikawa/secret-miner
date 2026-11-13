@@ -64,3 +64,22 @@ words = [
     "1234567", "12345678", "123456789", "1234567890", "0000", "00000000", "1111", "111111",
     "000000",
 ]
+
+[url]
+# URL のクエリの名前（設計書の 6.4）。英字は小文字にして、名前の全体と照らす
+# 名前が認証情報を示すもの（パスワード系）
+password = ["password", "passwd", "pwd", "pass", "pw", "passcode", "passphrase"]
+# 名前が認証情報を示すもの（シークレット系。数字だけの値と 8 文字未満の値は捨てる）
+secret = [
+    "token", "access_token", "refresh_token", "id_token", "auth_token", "api_key", "apikey",
+    "api-key", "secret", "client_secret", "private_token", "secret_key", "x-amz-security-token",
+]
+# 署名付き URL の署名（Microsoft Teams の Workflows の URL の `sig=` を含む）
+signature = ["sig", "signature", "x-amz-signature", "x-goog-signature"]
+# 名前が曖昧なもの。値が検出用の値らしい文字列で 20 文字以上のときだけ拾う
+ambiguous = ["key", "code", "session", "session_id", "sessionid", "sid", "auth", "ticket"]
+
+[url.meeting]
+# 会議の参加用パスコード。ホスト（そのサブドメインを含む）の URL の、これらの名前の値
+hosts = ["zoom.us", "zoom.com", "zoomgov.com"]
+names = ["pwd"]

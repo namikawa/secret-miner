@@ -17,8 +17,8 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from . import __version__
-from .detectors import Hit, known, label
-from .filters import merge_hits
+from .detectors import Hit, known, label, table, url
+from .filters import MEETING_IGNORE, MEETING_REPORT, Policy, apply_policy, merge_hits
 from .mask import Masker
 from .report import (
     ScanResult,
@@ -29,15 +29,27 @@ from .report import (
     render_markdown,
     write_private,
 )
-from .rules import CONFIDENCE_LABEL, CONFIDENCE_RANK, RuleFileError, load_known_rules, load_labels
+from .rules import (
+    CONFIDENCE_LABEL,
+    CONFIDENCE_RANK,
+    Labels,
+    Rule,
+    RuleFileError,
+    load_known_rules,
+    load_labels,
+    unsupported_syntax,
+)
 from .sources import (
     RESET,
+    Entry,
     FileRecord,
     InputError,
+    Row,
     ScanSettings,
     Unit,
     collect_files,
     glob_to_regex,
+    path_matches,
     read_units,
 )
 
@@ -105,8 +117,11 @@ def build_parser() -> argparse.ArgumentParser:
 # ---------------------------------------------------------------------------
 # 設定
 
+_TABLES = ("scan", "detect", "output", "allowlist")
 _SCAN_KEYS = {"include", "exclude", "max_text_mb", "max_csv_field_mb", "encoding"}
+_DETECT_KEYS = {"meeting_passcode"}
 _OUTPUT_KEYS = {"dir", "fail_on"}
+_ALLOWLIST_KEYS = {"values", "paths"}
 
 
 @dataclass
@@ -114,6 +129,7 @@ class Config:
     scan: ScanSettings
     out_dir: str | None = None
     fail_on: str | None = None
+    policy: Policy = Policy()
 
 
 def _unknown_key(table: str | None) -> ConfigError:
@@ -152,11 +168,32 @@ def _glob_list(value: object, key: str) -> list[re.Pattern[str]]:
     return [glob_to_regex(v) for v in value]
 
 
+def _regex_list(value: object, key: str) -> tuple[re.Pattern[str], ...]:
+    """正規表現の配列を読む。
+
+    規則と同じく re.ASCII で使い、Python で意味が変わる記法は誤りにする。
+    """
+    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+        raise ConfigError(f"設定の値が正しくありません（正規表現の配列）: {key}")
+    patterns = []
+    for source in value:
+        kind = unsupported_syntax(source)
+        if kind is not None:
+            raise ConfigError(
+                f"設定の正規表現に、Python で意味が変わる記法があります（{kind}）: {key}"
+            )
+        try:
+            patterns.append(re.compile(source, re.ASCII))
+        except (re.error, OverflowError, RecursionError):
+            raise ConfigError(f"設定の正規表現を読めません: {key}") from None
+    return tuple(patterns)
+
+
 def parse_config(doc: dict) -> Config:
     settings = ScanSettings()
     config = Config(scan=settings)
     for key in doc:
-        if key not in ("scan", "output"):
+        if key not in _TABLES:
             raise _unknown_key(None)
         if not isinstance(doc[key], dict):
             raise ConfigError(f"設定の値が正しくありません（表）: {key}")
@@ -207,6 +244,30 @@ def parse_config(doc: dict) -> Config:
                 "設定の値が正しくありません（high・medium・low のどれか）: output.fail_on"
             )
         config.fail_on = output["fail_on"]
+
+    detect = doc.get("detect", {})
+    for key in detect:
+        if key not in _DETECT_KEYS:
+            raise _unknown_key("detect")
+    meeting = MEETING_REPORT
+    if "meeting_passcode" in detect:
+        if detect["meeting_passcode"] not in (MEETING_REPORT, MEETING_IGNORE):
+            raise ConfigError(
+                "設定の値が正しくありません（report・ignore のどちらか）: detect.meeting_passcode"
+            )
+        meeting = detect["meeting_passcode"]
+
+    allowlist = doc.get("allowlist", {})
+    for key in allowlist:
+        if key not in _ALLOWLIST_KEYS:
+            raise _unknown_key("allowlist")
+    allow_values: tuple[re.Pattern[str], ...] = ()
+    allow_paths: tuple[re.Pattern[str], ...] = ()
+    if "values" in allowlist:
+        allow_values = _regex_list(allowlist["values"], "allowlist.values")
+    if "paths" in allowlist:
+        allow_paths = tuple(_glob_list(allowlist["paths"], "allowlist.paths"))
+    config.policy = Policy(meeting, allow_values, allow_paths)
     return config
 
 
@@ -241,6 +302,66 @@ def _err(message: str) -> None:
     print(f"エラー: {message}", file=sys.stderr)
 
 
+def detect_unit(unit: Unit, rules: list[Rule], labels: Labels) -> list[Hit]:
+    """検査の単位に、文字列の検出器（既知形式、ラベルと値、URL、Markdown の表）をかける。
+
+    Markdown の表の見出しの行で、ラベルの語を値にしたラベルの検出（`| PW | Password |`）は捨てる。
+    表示するパス（kind が path）には、表の検出器をかけない。
+    """
+    label_hits = label.detect(unit, labels)
+    found = known.detect(unit, rules) + url.detect(unit)
+    if unit.kind == "path":
+        return found + label_hits
+    tables = table.detect_markdown(unit, labels)
+    return found + table.drop_header_words(label_hits, tables, labels) + tables.hits
+
+
+def _settle(found: list[Hit], policy: Policy, allowed_path: bool) -> list[Hit]:
+    """重なりをまとめ、会議のパスコードの扱いと許可リストをかけた検出を返す（6.8）。"""
+    if not found or allowed_path:
+        return []
+    return apply_policy(found, merge_hits(found), policy)
+
+
+def scan_entry(
+    entry: Entry,
+    settings: ScanSettings,
+    record: FileRecord,
+    rules: list[Rule],
+    labels: Labels,
+    policy: Policy,
+) -> tuple[list[Hit], list[Hit]]:
+    """1 つのファイルを検査し、表示に使う検出と、まとめる前の検出（伏せる値の一覧に使う）を返す。
+
+    CSV・TSV では、1 件の欄の検出と表の検出を、その件の Row を受け取ってからまとめる（同じ欄の
+    同じ値を、ラベルと表の両方が拾ったときに 1 つにまとめるため）。許可リストのパスに当たる
+    ファイルも検査し、検出は伏せる値の一覧にだけ入れる。
+    """
+    allowed_path = path_matches(policy.allow_paths, entry.display, entry.rel)
+    hits: list[Hit] = []
+    raw_hits: list[Hit] = []
+    pending: list[Hit] = []
+    for item in read_units(entry, settings, record):
+        if item is RESET:
+            hits = []
+            raw_hits = []
+            pending = []
+            continue
+        if isinstance(item, Row):
+            pending.extend(table.detect_row(item, labels))
+        else:
+            assert isinstance(item, Unit)
+            pending.extend(detect_unit(item, rules, labels))
+            if item.kind == "csv":
+                continue
+        raw_hits.extend(pending)
+        hits.extend(_settle(pending, policy, allowed_path))
+        pending = []
+    raw_hits.extend(pending)
+    hits.extend(_settle(pending, policy, allowed_path))
+    return hits, raw_hits
+
+
 def run_scan(args: argparse.Namespace) -> int:
     started_at = datetime.now()
     try:
@@ -252,6 +373,7 @@ def run_scan(args: argparse.Namespace) -> int:
         return 2
     settings = config.scan
     settings.header_words = labels.header_words
+    policy = config.policy
     out_dir = args.out or config.out_dir or DEFAULT_OUT
     fail_on = args.fail_on or config.fail_on or DEFAULT_FAIL_ON
 
@@ -261,24 +383,16 @@ def run_scan(args: argparse.Namespace) -> int:
         _err(str(exc))
         return 2
 
-    # hits は重なりをまとめた後の検出（表示・件数・番号付けに使う）。raw_hits はまとめる前の
-    # 検出で、他の検出に含まれてまとめられた値も、伏せる値の一覧に入れるために使う
+    # hits は重なりをまとめ、会議のパスコードの扱いと許可リストをかけた後の検出（表示・件数・
+    # 番号付けに使う）。raw_hits はまとめる前の検出で、他の検出に含まれてまとめられた値と、
+    # 許可リストなどで消した値も、伏せる値の一覧に入れるために使う
     hits: list[Hit] = []
     raw_hits: list[Hit] = []
+    rels: dict[str, str] = {}
     for entry in entries:
+        rels[entry.display] = entry.rel
         record = FileRecord(path=entry.display, kind=entry.table or "text")
-        file_hits: list[Hit] = []
-        file_raw_hits: list[Hit] = []
-        for unit in read_units(entry, settings, record):
-            if unit is RESET:
-                file_hits = []
-                file_raw_hits = []
-                continue
-            assert isinstance(unit, Unit)
-            found = known.detect(unit, rules) + label.detect(unit, labels)
-            if found:
-                file_raw_hits.extend(found)
-                file_hits.extend(merge_hits(found))
+        file_hits, file_raw_hits = scan_entry(entry, settings, record, rules, labels, policy)
         hits.extend(file_hits)
         raw_hits.extend(file_raw_hits)
         records.append(record)
@@ -286,9 +400,10 @@ def run_scan(args: argparse.Namespace) -> int:
     # 表示するパスも検査の単位にする（5.1）
     for record in records:
         path_unit = Unit(record.path, record.path, "path")
-        found = known.detect(path_unit, rules) + label.detect(path_unit, labels)
+        found = detect_unit(path_unit, rules, labels)
         raw_hits.extend(found)
-        hits.extend(merge_hits(found))
+        allowed_path = path_matches(policy.allow_paths, record.path, rels.get(record.path))
+        hits.extend(_settle(found, policy, allowed_path))
 
     masker = Masker(hits, labels.all_words, raw_hits)
     findings = group_findings(hits, masker)

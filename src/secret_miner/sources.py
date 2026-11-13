@@ -16,7 +16,7 @@ import io
 import os
 import re
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 
 from .normalize import to_halfwidth, word_key
@@ -91,9 +91,17 @@ def _glob_targets(display: str, rel: str) -> tuple[str, ...]:
     return (d, rel)
 
 
-def _matches(patterns: list[re.Pattern[str]], display: str, rel: str) -> bool:
+def _matches(patterns: Sequence[re.Pattern[str]], display: str, rel: str) -> bool:
     targets = _glob_targets(display, rel)
     return any(p.fullmatch(t) for p in patterns for t in targets)
+
+
+def path_matches(patterns: Sequence[re.Pattern[str]], display: str, rel: str | None = None) -> bool:
+    """表示するパスか相対パスが、glob のどれかに当たるか（`[scan]` の `exclude` と同じ照らし方）。
+
+    rel が無いとき（入力の引数そのものの記録など）は、表示するパスだけで照らす。
+    """
+    return _matches(patterns, display, rel if rel is not None else display)
 
 
 # ---------------------------------------------------------------------------
@@ -362,6 +370,19 @@ class Unit:
         )
 
 
+@dataclass
+class Row:
+    """CSV・TSV の 1 件と、その件に効く見出しの行（表の検出器に渡す）。
+
+    cells は列の順の欄の単位（空の欄は None）、header はその件に効く見出しの行の欄の文字列
+    （見出しの行そのものなら、その行）、is_header はこの件が見出しの行か。
+    """
+
+    cells: list[Unit | None]
+    header: list[str] | None
+    is_header: bool
+
+
 # ---------------------------------------------------------------------------
 # 文字コード
 
@@ -515,7 +536,10 @@ def decide_encoding(path: str, head: bytes, configured: str | None) -> Decision:
 
 
 def read_units(entry: Entry, settings: ScanSettings, record: FileRecord) -> Iterator[object]:
-    """ファイルを検査の単位に分けて返す。RESET を返したら、それまでの単位を捨てる。"""
+    """ファイルを検査の単位に分けて返す。RESET を返したら、それまでの単位を捨てる。
+
+    CSV・TSV では、1 件の欄の単位を返した後に、その件の Row を返す（表の検出器に使う）。
+    """
     try:
         record.size = os.stat(entry.real).st_size
         with open(entry.real, "rb") as f:
@@ -619,15 +643,26 @@ def sniff_delimiter(sample: str, at_eof: bool) -> str:
 _FIELD_LIMIT_MAX = 2**31 - 1
 
 
-def header_key(cell: str) -> str:
-    """見出しの欄を語と照らす形にする（末尾の括弧書きと ※ 以降を外す）。"""
+_HEADER_NOTE_RE = re.compile(r"[（(][^（）()]*[)）]\s*$")
+
+
+def strip_header_note(cell: str) -> str:
+    """見出しの欄から、末尾の括弧書きと ※ 以降を外した文字列。
+
+    `パスワード（必須）` は `パスワード` になる。
+    """
     s = cell.split("※", 1)[0].strip()
-    while True:
-        m = re.search(r"[（(][^（）()]*[)）]\s*$", s)
+    while s.endswith((")", "）")):
+        m = _HEADER_NOTE_RE.search(s)
         if not m or m.start() == 0:
             break
         s = s[: m.start()].rstrip()
-    return word_key(s)
+    return s
+
+
+def header_key(cell: str) -> str:
+    """見出しの欄を語と照らす形にする（末尾の括弧書きと ※ 以降を外す）。"""
+    return word_key(strip_header_note(cell))
 
 
 def _read_table(
@@ -688,11 +723,13 @@ def _read_table(
                     header = list(rec)
                 elif header is not None and len(rec) != len(header):
                     mismatch += 1
+                cells: list[Unit | None] = []
                 for index, cell in enumerate(rec):
                     if not cell:
+                        cells.append(None)
                         continue
                     name = header[index] if header is not None and index < len(header) else None
-                    yield Unit(
+                    unit = Unit(
                         cell,
                         entry.display,
                         "csv",
@@ -701,6 +738,9 @@ def _read_table(
                         column_name=name,
                         start_line=start_line,
                     )
+                    cells.append(unit)
+                    yield unit
+                yield Row(cells, header, is_header)
         except csv.Error as exc:
             too_large = "field larger than field limit" in str(exc)
             line = reader.line_num
