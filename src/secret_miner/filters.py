@@ -56,6 +56,9 @@ def _absorb(kept: Hit, other: Hit, keep_rule: bool = False) -> None:
     for rule_id in other.rule_ids:
         if rule_id not in kept.rule_ids:
             kept.rule_ids.append(rule_id)
+    # CSV・TSV の表の検出の件は、まとめた後も残す（前後の文脈に同じ行の欄を見せるため）
+    if kept.row is None:
+        kept.row = other.row
     higher = CONFIDENCE_RANK[other.confidence] > CONFIDENCE_RANK[kept.confidence]
     if not keep_rule:
         if other.rule.known_format != kept.rule.known_format:
@@ -78,7 +81,7 @@ def merge_same_position(hits: list[Hit]) -> list[Hit]:
         kept = merged.get(key)
         if kept is None:
             merged[key] = Hit(
-                hit.unit, hit.start, hit.end, hit.rule, hit.confidence, list(hit.rule_ids)
+                hit.unit, hit.start, hit.end, hit.rule, hit.confidence, list(hit.rule_ids), hit.row
             )
             continue
         _absorb(kept, hit)

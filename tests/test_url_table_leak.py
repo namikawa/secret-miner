@@ -3,7 +3,8 @@
 URL と表の値を、テキストと CSV の欄とファイル名に埋め、すべての出力（report.md、findings.json を
 読み戻した文字列、標準出力、標準エラー）に、値の 4 文字以上の断片が無いことを確かめる。`&amp;pwd=`
 の値、許可リストで消した値、出さない設定にした会議のパスコードも含める。消した値は、検出される
-値の隣（前後の文脈に入るところ）にも置く。
+値の隣（前後の文脈に入るところ）にも置く。CSV の表の検出の文脈に並ぶ、同じ行の他の欄にも、
+検出しない値を置く。
 """
 
 from __future__ import annotations
@@ -66,6 +67,11 @@ def build_dataset(root, f: FakeFactory) -> tuple[list[tuple[str, int]], list[str
         writer.writerow(["db", "alice", value(), hidden(), f"https://example.com/?pwd={value()}"])
         writer.writerow(["パスワード", "", value(), "", f"&amp;pwd={hidden()}"])
         writer.writerow(["web", "bob", allowed, "", f"https://zoom.us/j/1?pwd={meeting}"])
+        # 同じ行の他の欄に、検出しない値を置く（表の検出の文脈に、同じ行の欄が並ぶ）。メモの欄の
+        # 値は、欄の文脈の 40 文字の端をまたぐ
+        writer.writerow(
+            ["本番", hidden(), value(), hidden(), "あ" * 33 + f" {hidden()} と {hidden()}"]
+        )
 
     with open(data / "credentials.csv", "w", encoding="utf-8", newline="") as fh:
         writer = csv.writer(fh)
@@ -117,6 +123,9 @@ def test_no_url_and_table_fragments_in_any_output(tmp_path, capsys, monkeypatch)
         "table-secret",
     } <= rule_ids
     assert "meeting-passcode" not in rule_ids
+    # 試験の前提: CSV の表の検出の文脈に、同じ行の他の欄が並んでいる
+    contexts = [loc["context"] for f in doc["findings"] for loc in f["locations"]]
+    assert any(c.startswith("サービス: 本番 / ID: ") for c in contexts)
     lengths = {finding["length"] for finding in doc["findings"]}
     assert all(len(v) not in lengths for v in dropped)
 

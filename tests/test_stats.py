@@ -172,14 +172,17 @@ def test_patterns_top_20_in_count_order(tmp_path, scan):
     rows_md = [line for line in section.splitlines() if line.startswith("| ") and "型" not in line]
     assert len(rows_md) == PATTERN_TOP
     assert rows_md[0] == f"| 1 | {expected[0][0]} | {expected[0][1]} | 日本語で始まる言及 4 |"
-    assert "型は全部で 25 種類。" in section
+    assert "値を採れなかった箇所の型は、全部で 25 種類。" in section
     # 同じ入力なら、毎回同じ結果になる
     again = scan("a.csv")
     assert label_stats(again) == stats
 
 
 def test_patterns_mask_values_and_runs(tmp_path, scan):
-    """型は、検出した値と ASCII の並びを伏せてから 12 文字に切る。日本語・記号・改行は残す。"""
+    """型は、検出した値と ASCII の並びを伏せてから 12 文字に切る。日本語・記号・改行は残す。
+
+    型は、値を採れなかった箇所だけから作る（値を採った箇所は、結果ごとの件数にだけ数える）。
+    """
     lines = [
         f"パスワード：{WEAK}です。",
         "パスワード：別途 abc123 で送ります",
@@ -191,42 +194,57 @@ def test_patterns_mask_values_and_runs(tmp_path, scan):
     run = scan("a.md")
     patterns = {p["pattern"]: p["by_outcome"] for p in label_stats(run)["patterns"]}
     assert patterns == {
-        f"：{PATTERN_MASK}です。⏎パ": {"taken": 1},
         f"：別途 {PATTERN_MASK} で": {"mention": 1},
         f":⇥{PATTERN_MASK}⏎パスワード": {"masked": 1},
         "⏎　次の行": {"no_value": 1},
     }
+    assert label_stats(run)["taken"] == 1
+    assert label_stats(run)["pattern_kinds"] == 3
     assert f"| ：別途␣{PATTERN_MASK}␣で | 1 | 日本語で始まる言及 1 |" in run.report
     assert WEAK not in json.dumps(run.findings, ensure_ascii=False) + run.report
+
+
+def test_only_taken_values_give_no_patterns(tmp_path, scan):
+    write(tmp_path / "a.md", f"パスワード：{STRONG}\nPW: {WEAK}\n")
+    run = scan("a.md")
+    stats = label_stats(run)
+    assert (stats["labels"], stats["taken"], stats["patterns"], stats["pattern_kinds"]) == (
+        2,
+        2,
+        [],
+        0,
+    )
+    assert "値を採れなかった箇所はありません。" in stats_section(run.report)
+
+
+def _patterns(text: str) -> list[str]:
+    unit = Unit(text, "x.md", "text")
+    results = label.scan(unit, LABELS)
+    stats = LabelStats()
+    stats.add(unit, results)
+    masker = Masker([r.hit for r in results if r.hit], LABELS.all_words)
+    return [p.pattern for p in stats.summarize(masker).patterns]
 
 
 def test_window_is_cut_after_masking():
     """12 文字の窓の端で切れる値も、伏せてから切るので、値の一部が残らない。"""
     long_value = F.mixed(30)
-    text = f"パスワード：{long_value}"
-    unit = Unit(text, "x.md", "text")
-    stats = LabelStats()
-    results = label.scan(unit, LABELS)
-    stats.add(unit, results)
-    masker = Masker([r.hit for r in results if r.hit], LABELS.all_words)
-    summary = stats.summarize(masker)
-    assert [p.pattern for p in summary.patterns] == [f"：{PATTERN_MASK}"]
-    # 検出していない並びも、窓の外まで続くものは全体を見てから伏せる
-    masker = Masker([], LABELS.all_words)
-    assert stats.summarize(masker).patterns[0].pattern == f"：{PATTERN_MASK}"
+    phrase = "".join(random.Random(11).choice(_KANA) for _ in range(14))
+    # 値を採らなかった箇所（日本語で始まる言及）の窓に、ほかで検出した値が窓の端で切れてかかる
+    assert _patterns(f"パスワード：{long_value}\nパスワード：同じ{long_value}") == [
+        f"：同じ{PATTERN_MASK}"
+    ]
+    # 日本語の値（ASCII の並びにならない）も、検出した値の出現として伏せる
+    assert _patterns(f"合言葉：{phrase}\nパスワード：同じ{phrase}") == [f"：同じ{PATTERN_MASK}"]
 
 
 def test_long_run_beyond_the_sample_is_masked():
-    """窓の前後の写しを超えて続く並びは、写しの端で並びとして伏せる（ラベルの語の例外をかけない）。"""
-    value = F.chars("base64", 1000)
-    text = f"aws_session_token={value}"
-    unit = Unit(text, "x.md", "text")
-    stats = LabelStats()
-    results = label.scan(unit, LABELS)
-    assert [r.hit is not None for r in results] == [True]
-    stats.add(unit, results)
-    summary = stats.summarize(Masker([], LABELS.all_words))
-    assert [p.pattern for p in summary.patterns] == [PATTERN_MASK]
+    """窓の前後の写しを超えて続く並びは、写しの端で並びとして伏せる。"""
+    assert _patterns("トークン：" + "7" * 2000) == [f"：{PATTERN_MASK}"]
+    # 写しの端にかかる並びには、ラベルの語の例外をかけない
+    masker = Masker([], LABELS.all_words)
+    assert masker.window_pattern("--PW", 2, 4, cut_head=False, cut_tail=False) == "PW"
+    assert masker.window_pattern("--PW", 2, 4, cut_head=True, cut_tail=False) == PATTERN_MASK
 
 
 def test_masker_window_pattern_keeps_label_words_and_short_symbols():
@@ -264,7 +282,7 @@ def test_no_fragments_in_patterns(tmp_path, capsys, monkeypatch):
     cut = F.mixed(24)
     planted.append((cut, 0))
     with open(tmp_path / "data" / "notes.md", "a", encoding="utf-8") as fh:
-        fh.write(f"パスワード：{cut}\n合言葉：{phrase}\n")
+        fh.write(f"パスワード：{cut}\nパスワード：同じ{cut}\n合言葉：{phrase}\n")
 
     assert cli.main(["scan", "data", "--out", "out"]) == 1
     captured = capsys.readouterr()
@@ -274,8 +292,8 @@ def test_no_fragments_in_patterns(tmp_path, capsys, monkeypatch):
     doc = json.loads(raw_json)
 
     patterns = [p["pattern"] for p in doc["label_stats"]["patterns"]]
-    # 試験の前提: 値を伏せた型と、「合言葉」の値の再掲を伏せた型が、上位に出ている
-    assert f"：{PATTERN_MASK}" in patterns
+    # 試験の前提: 窓の端で切れる値を伏せた型（値の再掲）が、上位に出ている
+    assert f"：同じ{PATTERN_MASK}" in patterns
     assert doc["label_stats"]["taken"] >= 30
 
     outputs = {
@@ -298,7 +316,38 @@ def test_phrase_repeated_without_label_is_masked_in_pattern(tmp_path, scan):
     write(tmp_path / "a.md", f"合言葉：{phrase}\nパスワード：同じ{phrase}\n")
     run = scan("a.md")
     patterns = {p["pattern"] for p in label_stats(run)["patterns"]}
-    # 14 文字の値は、窓（12 文字）の端で切れる
-    assert patterns == {f"：{PATTERN_MASK}", f"：同じ{PATTERN_MASK}"}
+    # 値を採った「合言葉」の箇所は型にしない。再掲の値は、窓（12 文字）の端で切れる
+    assert patterns == {f"：同じ{PATTERN_MASK}"}
     text = json.dumps(run.findings, ensure_ascii=False) + run.report
     assert not (fragments(phrase) & fragments(text))
+
+
+def test_run_at_sample_edge_split_by_value_is_masked_whole(tmp_path, scan):
+    """写しの端にかかる並びは、検出した値で分かれた内側の断片も、ラベルの語を残さずに伏せる。
+
+    3 行目の値の並び（写しに収まらない長さ）の中の `PW` は、ラベルとして値を採らない
+    （英字に続くラベルで、値が弱い）。その写しでは `123` だけが検出した値として除かれ、残りの
+    `pass` がラベルの語になるが、`pass` は 1 行目で検出した値の断片なので、残してはならない。
+    """
+    value = "A" * 90 + "PW:123pass"
+    write(tmp_path / "a.md", f"パスワード：{value}\n暗証番号：123\n{value}\n")
+    run = scan("a.md")
+    stats = label_stats(run)
+    # 試験の前提: 3 行目の `PW` は、英字に続くラベルで値が弱いので捨てる
+    assert stats["by_outcome"]["glued_weak"] >= 1
+    # 集計の型には、値の断片が 1 つも無い
+    for name, text in {
+        "label_stats": "\0".join(json_strings(stats)),
+        "report.md(集計)": stats_section(run.report),
+    }.items():
+        assert not (fragments(value) & fragments(text)), name
+    # 出力の全体にも無い（規則の ID `label-password` の中の `pass` は、値の断片ではないので除く）
+    rule_ids = {rid for f in run.findings["findings"] for rid in f["rule_ids"]}
+    ignore = set().union(*(fragments(rid) for rid in rule_ids))
+    for name, text in {
+        "report.md": run.report,
+        "findings.json": json.dumps(run.findings, ensure_ascii=False),
+        "stdout": run.stdout,
+        "stderr": run.stderr,
+    }.items():
+        assert not ((fragments(value) - ignore) & fragments(text)), name

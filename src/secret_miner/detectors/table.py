@@ -170,12 +170,18 @@ def _scan_cells(
 
 
 def detect_row(row: Row, labels: Labels) -> list[Hit]:
-    """CSV・TSV の 1 件の、列と横の並びの値の候補を返す。"""
+    """CSV・TSV の 1 件の、列と横の並びの値の候補を返す。
+
+    候補には、その件（row）を付ける（レポートの前後の文脈に、同じ行の欄を見せるため）。
+    """
     cells = [None if u is None else Cell(u, 0, len(u.norm)) for u in row.cells]
     columns: dict[int, LabelInfo] = {}
     if row.header is not None and not row.is_header:
         columns = _columns(_header_key(row.header), labels)
-    return _scan_cells(cells, columns, row.is_header, labels)
+    hits = _scan_cells(cells, columns, row.is_header, labels)
+    for hit in hits:
+        hit.row = row
+    return hits
 
 
 # ---------------------------------------------------------------------------

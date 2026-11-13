@@ -15,9 +15,6 @@ POSITIVES と、下の TABLE_FORMS）のそれぞれに、次の変形を機械�
 書き方に当てはまらない変形は、理由を付けて外す（表の「当てはまらない」）。書き方と変形の組ごとに、
 拾えた割合を表にし、`-s` を付けたときと、試験が落ちたときに表示する。
 
-拾えないと分かっていて、直すには設計の判断が要る組は、KNOWN_GAPS の理由とともに表に「未対応」と
-書く。その組が拾えるようになったら試験が落ちるので、そのときは KNOWN_GAPS から外す。
-
 「合言葉」などに続く日本語の値は、切り出しの境界（行末・句点・閉じ括弧）と長さの境界
 （2 文字・20 文字）で別に試す。
 """
@@ -343,28 +340,10 @@ def table_variant(form: TableForm, value: str, variant: str) -> tuple[Doc, str, 
 # 割合の表
 
 
-# 拾えないと分かっている組の理由（直すには設計の判断が要るもの）
-KNOWN_GAPS = {
-    "url-bold-tail": (
-        "URL の終わり（6.4）は `*` を URL に含めるので、値が URL の末尾にあると、"
-        "包みの閉じの `**` が値に入る"
-    ),
-}
-
-
-def known_gap(case: LineCase, variant: str) -> str | None:
-    """拾えないと分かっている組なら、KNOWN_GAPS のかぎを返す。"""
-    if case.url and variant == BOLD:
-        _start, end = _url_span(case.line, len(case.before))
-        if end == len(case.before) + len(case.value):
-            return "url-bold-tail"
-    return None
-
-
 Results = dict[str, dict[str, "list[bool] | str"]]
 
 
-def ratio_table(title: str, results: Results, gaps: dict[tuple[str, str], str]) -> str:
+def ratio_table(title: str, results: Results) -> str:
     """書き方と変形の組ごとの、拾えた割合の表（Markdown の形）。"""
     lines = [f"## {title}", "", "| 書き方 | " + " | ".join(VARIANTS) + " |"]
     lines.append("|---" * (len(VARIANTS) + 1) + "|")
@@ -377,20 +356,13 @@ def ratio_table(title: str, results: Results, gaps: dict[tuple[str, str], str]) 
             elif not cell:
                 cells.append("-")
             else:
-                text = f"{100 * sum(cell) // len(cell)}%（{sum(cell)}/{len(cell)}）"
-                if (form, variant) in gaps:
-                    text += f"・未対応（{gaps[(form, variant)]}）"
-                cells.append(text)
+                cells.append(f"{100 * sum(cell) // len(cell)}%（{sum(cell)}/{len(cell)}）")
         lines.append(f"| {form} | " + " | ".join(cells) + " |")
-    used = sorted(set(gaps.values()))
-    if used:
-        lines += ["", *(f"- 未対応（{key}）: {KNOWN_GAPS[key]}" for key in used)]
     return "\n".join(lines)
 
 
-def check_all(title: str, results: Results, gaps: dict[tuple[str, str], str] | None = None) -> None:
-    gaps = gaps or {}
-    table = ratio_table(title, results, gaps)
+def check_all(title: str, results: Results) -> None:
+    table = ratio_table(title, results)
     print("\n" + table + "\n")
     failed = [
         (form, variant)
@@ -398,15 +370,14 @@ def check_all(title: str, results: Results, gaps: dict[tuple[str, str], str] | N
         for variant, cell in row.items()
         if not isinstance(cell, str) and not all(cell)
     ]
-    assert sorted(failed) == sorted(gaps), table
+    assert failed == [], table
     # すべての書き方が、原形と CRLF・CP932 で試されている（当てはまらないとして外していない）
     for row in results.values():
         assert all(not isinstance(row[v], str) for v in (ORIGINAL, CRLF, CP932))
 
 
-def _run_lines(tmp_path, cases: list[LineCase]) -> tuple[Results, dict[tuple[str, str], str]]:
+def _run_lines(tmp_path, cases: list[LineCase]) -> Results:
     results: Results = {}
-    gaps: dict[tuple[str, str], str] = {}
     for case in cases:
         row = results.setdefault(case.form, {})
         for variant in VARIANTS:
@@ -420,23 +391,19 @@ def _run_lines(tmp_path, cases: list[LineCase]) -> tuple[Results, dict[tuple[str
             cell = row.setdefault(variant, [])
             assert isinstance(cell, list)
             cell.append(ok)
-            gap = known_gap(case, variant)
-            if gap is not None:
-                gaps[(case.form, variant)] = gap
-    return results, gaps
+    return results
 
 
 def test_label_variants(tmp_path):
     """ラベルと値の正例（PR 3a）のすべての変形を検出する。"""
-    results, gaps = _run_lines(tmp_path, _line_cases(LABEL_POSITIVES, url=False))
-    assert gaps == {}
+    results = _run_lines(tmp_path, _line_cases(LABEL_POSITIVES, url=False))
     check_all("ラベルと値", results)
 
 
 def test_url_variants(tmp_path):
-    """URL の正例（PR 3b）のすべての変形を検出する（KNOWN_GAPS の組を除く）。"""
-    results, gaps = _run_lines(tmp_path, _line_cases(URL_POSITIVES, url=True))
-    check_all("URL の中の認証情報", results, gaps)
+    """URL の正例（PR 3b）のすべての変形を検出する。"""
+    results = _run_lines(tmp_path, _line_cases(URL_POSITIVES, url=True))
+    check_all("URL の中の認証情報", results)
 
 
 def test_table_variants(tmp_path):

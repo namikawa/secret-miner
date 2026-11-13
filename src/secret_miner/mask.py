@@ -139,6 +139,9 @@ def _collect(
         i = region.find(value, i + 1)
 
 
+# 並びの索引を持っておく単位の文字数の合計の上限
+_RUNS_CACHE_CHARS = 1_000_000
+
 # この長さ以上の並びだけを索引に入れる。短い並びの端は、その場で数えて探す
 _LONG_RUN = 256
 _ANY_RUN_RE = re.compile(r"[!-~]+")
@@ -270,7 +273,8 @@ class Masker:
         # 見せる接頭辞に含まれうる短い値（接頭辞を見せてよいかの確認に使う）
         self._short_values = [v for v in prefixes if len(v) <= longest_prefix]
         self._label_words = label_words
-        self._runs_cache: _UnitRuns | None = None
+        self._runs_cache: dict[int, _UnitRuns] = {}
+        self._runs_cache_chars = 0
         # 単位ごとの候補（開始の位置の順）。文脈を作るときに、窓にかかる候補だけを探すため
         by_unit: dict[int, list[Hit]] = {}
         for hit in hits:
@@ -331,19 +335,37 @@ class Masker:
         return "".join(out)
 
     def _runs(self, unit: Unit) -> _UnitRuns:
-        """検査の単位の並びの索引（直前に使った単位のものを使い回す）。"""
-        cached = self._runs_cache
+        """検査の単位の並びの索引（最近使った単位のものを使い回す）。
+
+        表の行の文脈では、同じ行の欄を順に使うので、いくつかの単位の索引を持っておく。持つ量は、
+        単位の文字数の合計で抑える（大きな単位の写しを、いくつも持たないため）。
+        """
+        cache = self._runs_cache
+        cached = cache.get(id(unit))
         if cached is None or cached.unit is not unit:
+            size = len(unit.text)
+            if self._runs_cache_chars + size > _RUNS_CACHE_CHARS:
+                cache.clear()
+                self._runs_cache_chars = 0
             cached = _UnitRuns(unit, self._label_words)
-            self._runs_cache = cached
+            cache[id(unit)] = cached
+            self._runs_cache_chars += size
         return cached
 
     def context(self, unit: Unit, hit: Hit) -> str:
         """候補の前後の文脈を、伏せてから前後 40 文字に切って返す。"""
+        n = len(unit.text)
+        return self.excerpt(
+            unit, max(0, hit.start - CONTEXT_WIDTH), min(n, hit.end + CONTEXT_WIDTH)
+        )
+
+    def excerpt(self, unit: Unit, ws: int, we: int) -> str:
+        """検査の単位の [ws, we) を、前後の文脈と同じ伏せ方で伏せてから切り出して返す。
+
+        単位の先頭・末尾まで届かないときは、その側に `…` を付ける。
+        """
         text, norm = unit.text, unit.norm
         n = len(text)
-        ws = max(0, hit.start - CONTEXT_WIDTH)
-        we = min(n, hit.end + CONTEXT_WIDTH)
 
         starts, unit_hits, longest = self._unit_hits.get(id(unit), ([], [], 0))
         lo = bisect.bisect_left(starts, ws - longest)
@@ -396,7 +418,8 @@ class Masker:
         PATTERN_MASK にする（続けて伏せた区間は 1 つにする）。改行は `⏎`、タブは `⇥` にする。
 
         cut_head・cut_tail が真なら、写しの先頭・末尾の外にも単位が続いている。その端にかかる
-        並びは全体を見られないので、ラベルの語の例外をかけずに、写しの中の部分をすべて伏せる。
+        並びは全体を見られないので、検出した値の区間で分かれた断片も含めて、ラベルの語の例外を
+        かけずに、写しの中の部分をすべて伏せる。
         """
         unit = Unit(text, "", "text")
         n = len(text)
@@ -409,8 +432,11 @@ class Masker:
         masks = list(values)
         runs = _UnitRuns(unit, self._label_words)
         for rs, re_ in runs.runs_in(start, end):
+            # 写しの端にかかる並びは、分ける前の並びで判定し、検出した値の区間を除いた残りの
+            # 断片もすべて伏せる（写しの外に続く部分に、検出した値があるかもしれないため）
+            at_edge = (cut_head and rs == 0) or (cut_tail and re_ == n)
             for ps, pe in _subtract(rs, re_, values):
-                if (cut_head and ps == 0) or (cut_tail and pe == n):
+                if at_edge:
                     masks.append((ps, pe))
                 else:
                     masks.extend((ms, me) for ms, me, _ in runs.piece_masks(ps, pe))

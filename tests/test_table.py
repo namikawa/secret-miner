@@ -7,6 +7,7 @@ CSV・TSV の列と横の並び、Markdown の表（テキストと CSV の欄�
 from __future__ import annotations
 
 import csv
+import json
 
 import pytest
 from fakes import DIGITS, LOWER, FakeFactory
@@ -443,3 +444,75 @@ def test_markdown_label_value_is_cut_at_cell():
 def test_markdown_weak_password_in_data_row_is_kept():
     text = "| 項目 | 値 |\n|---|---|\n| PW | password |"
     assert values_of(text_hits(text)) == [("password", "low", ["label-password", PW])]
+
+
+# ---------------------------------------------------------------------------
+# 前後の文脈（同じ行の欄）
+
+
+def _contexts(run) -> list[str]:
+    return [loc["context"] for f in run.findings["findings"] for loc in f["locations"]]
+
+
+def test_csv_row_context_shows_other_cells(tmp_path, scan):
+    """CSV の表の検出の文脈には、同じ行の欄を左から並べ、値らしい並びは伏せる。"""
+    other = F.mixed(14)
+    write_table(
+        tmp_path / "a.csv",
+        [
+            ["サービス", "ID", "PW", "メモ"],
+            ["本番DB", "admin2", S1, f"初期設定 {other} は変更済み"],
+        ],
+    )
+    run = scan("a.csv")
+    (context,) = _contexts(run)
+    assert context == (
+        "サービス: 本番DB / ID: •••（6 文字） / PW: •••（12 文字・英大／英小／数字） / "
+        "メモ: 初期設定 •••（14 文字） は変更済み"
+    )
+    text = run.report + json.dumps(run.findings, ensure_ascii=False)
+    for value in (S1, other, "admin2"):
+        assert value not in text
+    assert "本番DB" in run.report
+    # 場所の表示は、欄の単位のまま
+    (finding,) = run.findings["findings"]
+    assert finding["locations"][0]["column_name"] == "PW"
+
+
+def test_csv_row_context_uses_column_numbers_and_skips_blank_cells(tmp_path, scan):
+    write_table(tmp_path / "a.csv", [["項目", "値", "", "x1"], ["パスワード", S1, "", "備考"]])
+    run = scan("a.csv")
+    (context,) = _contexts(run)
+    # 見出しに数字を含む列は、列番号で示す。空の欄は並べない
+    assert context == "項目: パスワード / 値: •••（12 文字・英大／英小／数字） / 4 列目: 備考"
+
+
+def test_csv_row_context_is_limited(tmp_path, scan):
+    """行全体の長さには上限があり、値の欄に近い欄から残す。長い欄は切る。"""
+    header = [f"列{chr(0x30A2 + i)}" for i in range(30)] + ["PW"]
+    row = ["あ" * 100 for _ in range(30)] + [S1]
+    write_table(tmp_path / "a.csv", [header, row])
+    run = scan("a.csv")
+    (context,) = _contexts(run)
+    parts = context.split(" / ")
+    assert parts[0] == "…" and parts[-1].startswith("PW: •••（12 文字")
+    assert all(p == "…" or p.endswith("…") or p.startswith("PW") for p in parts)
+    assert len(context) <= 400
+
+
+def test_csv_row_context_limit_includes_ellipsis(tmp_path, scan):
+    """行の上限（400 文字）は、省略の `…` とその区切りを含めた長さで守る。"""
+    header = ["甲"] * 8 + ["甲乙丙丁戊己庚辛", "PW"]
+    row = ["あ" * 40] * 9 + [F.mixed(8)]
+    write_table(tmp_path / "a.csv", [header, row])
+    run = scan("a.csv")
+    (context,) = _contexts(run)
+    assert context.startswith("… / ") and context.endswith("（8 文字・英大／英小／数字）")
+    assert len(context) <= 400
+
+
+def test_markdown_table_context_is_unchanged():
+    """Markdown の表の検出は、もとから行が文脈に入るので、欄の単位の文脈のまま。"""
+    text = markdown(["サービス", "PW"], ["本番DB", S1])
+    (hit,) = text_hits(text)
+    assert hit.row is None

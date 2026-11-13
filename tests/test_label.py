@@ -533,6 +533,12 @@ def test_label_after_phrase_mention(unit_of, where):
         "mysql -u root -pyour_password",
         "sshpass -p your-password ssh host",
         "sshpass -p '$SSHPASS' ssh host",
+        # 4 文字未満の値（値でない短い文字）
+        "mysql -u root -p;",
+        "mysql -p: ",
+        "sshpass -p : x",
+        "curl -u a:b ",
+        "curl -u a:Abc https://example.com",
     ],
 )
 def test_free_form_rules_skip_templates(text):
@@ -551,6 +557,20 @@ def test_free_form_rules_skip_templates(text):
 def test_free_form_rules_still_detect(text, rule_id):
     found = known.detect(text_unit(text), RULES)
     assert [(h.value, h.rule.id) for h in found] == [(STRONG, rule_id)]
+
+
+@pytest.mark.parametrize(
+    "text,value,rule_id",
+    [
+        ("curl -u a:Abcd https://example.com", "Abcd", "curl-user"),
+        ("mysql -u root -pAb1x", "Ab1x", "mysql-password"),
+        ("sshpass -p Ab1x ssh host", "Ab1x", "sshpass-password"),
+    ],
+)
+def test_free_form_rules_detect_four_chars(text, value, rule_id):
+    """値の形が決まっていない規則の、長さの下限（4 文字）ちょうどの値は拾う。"""
+    found = known.detect(text_unit(text), RULES)
+    assert [(h.value, h.rule.id) for h in found] == [(value, rule_id)]
 
 
 # ---------------------------------------------------------------------------
@@ -576,6 +596,12 @@ def test_free_form_rules_still_detect(text, rule_id):
         ("a https://x.example/?a=1&amp;b=2 b", ["https://x.example/?a=1&amp;b=2"]),
         ("https://a.example/ https://b.example/", ["https://a.example/", "https://b.example/"]),
         ("://only と 1://x", []),
+        # Markdown の太字で囲んだ URL は、閉じの `**` を含めない
+        ("**https://example.com/?t=abcd** 次", ["https://example.com/?t=abcd"]),
+        ("**https://example.com/a**。", ["https://example.com/a"]),
+        ("**https://example.com/a**.", ["https://example.com/a"]),
+        ("https://example.com/?t=ab** 次", ["https://example.com/?t=ab**"]),
+        ("*https://example.com/a** 次", ["https://example.com/a**"]),
     ],
 )
 def test_url_spans(text, expected):

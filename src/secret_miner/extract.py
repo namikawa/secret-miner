@@ -28,7 +28,8 @@ def url_spans(norm: str) -> list[tuple[int, int]]:
     """文字列の中の URL（`<スキーム>://…`）の範囲を、開始の位置の順に返す。
 
     URL の終わりは、空白、日本語の文字、引用符、`<`、`>` の手前とする。末尾の `.`、`,`、`;` と、
-    URL の中に対応する `(` が無い `)` は、URL に含めない。文字列は書き換えない。
+    URL の中に対応する `(` が無い `)` は、URL に含めない。URL の直前が `**` で、URL の末尾も `**`
+    なら、末尾の `**` を URL に含めない（Markdown の太字）。文字列は書き換えない。
     """
     spans: list[tuple[int, int]] = []
     pos = 0
@@ -49,10 +50,14 @@ def url_spans(norm: str) -> list[tuple[int, int]]:
         end = _URL_TAIL_RE.match(norm, body).end()
         opens = norm.count("(", start, end)
         closes = norm.count(")", start, end)
+        bold = norm.startswith("**", max(0, start - 2), start)
         while end > body:
             last = norm[end - 1]
             if last in ".,;":
                 end -= 1
+            elif bold and end - 2 > body and norm.startswith("**", end - 2, end):
+                end -= 2
+                bold = False
             elif last == ")" and opens < closes:
                 end -= 1
                 closes -= 1

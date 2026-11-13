@@ -27,6 +27,11 @@ STATUS_LABEL = {
 }
 
 COLUMN_NAME_MAX = 40
+# 表の検出の前後の文脈（同じ行の欄を並べたもの）: 値の欄でない欄から見せる文字数、行全体の長さの
+# 上限、欄の区切り
+ROW_CELL_WIDTH = 40
+ROW_CONTEXT_MAX = 400
+ROW_SEPARATOR = " / "
 _COLUMN_NAME_SYMBOLS = set("_- ()（）\u3000")
 
 LIMITATIONS = [
@@ -94,7 +99,9 @@ def group_findings(hits: list[Hit], masker: Masker) -> list[Finding]:
             location=hit.unit.location(hit.start),
             confidence=hit.confidence,
             rule_ids=list(hit.rule_ids),
-            context=masker.context(hit.unit, hit),
+            context=row_context(hit, masker)
+            if hit.row is not None
+            else masker.context(hit.unit, hit),
         )
         groups.setdefault(hit.value, []).append((place, hit))
 
@@ -149,6 +156,52 @@ def column_name(location: Location, masker: Masker) -> str | None:
         and masker.mask_text(name) == name
     )
     return name if ok else None
+
+
+def row_context(hit: Hit, masker: Masker) -> str:
+    """CSV・TSV の表の検出の前後の文脈: 同じ行の欄を左から「<列名>: <欄の文脈>」の形で並べる。
+
+    列名は 7.1 の列名の規則で出し（出せなければ列番号）、欄の中身は前後の文脈と同じ伏せ方で
+    伏せる。値の欄は値の前後 40 文字、ほかの欄は先頭の 40 文字までを見せる。空の欄は並べない。
+    行全体が上限を超えるときは、値の欄に近い欄から残し、省いたところに `…` を置く。
+    """
+    row = hit.row
+    assert row is not None
+    parts: list[str] = []
+    hit_index: int | None = None
+    for cell in row.cells:
+        if cell is None or not cell.text.strip():
+            continue
+        if cell is hit.unit:
+            content = masker.context(cell, hit)
+            hit_index = len(parts)
+        else:
+            content = masker.excerpt(cell, 0, min(len(cell.text), ROW_CELL_WIDTH))
+        name = column_name(cell.location(0), masker)
+        label = name if name is not None else f"{cell.column_index} 列目"
+        parts.append(f"{label}: {content}")
+    if hit_index is None:
+        return masker.context(hit.unit, hit)
+    keep = {hit_index}
+    for i in sorted(range(len(parts)), key=lambda i: (abs(i - hit_index), i)):
+        if i == hit_index:
+            continue
+        # 省略の `…` とその区切りを含めた、最後の長さで判定する
+        if len(_join_row(parts, keep | {i})) > ROW_CONTEXT_MAX:
+            break
+        keep.add(i)
+    return _join_row(parts, keep)
+
+
+def _join_row(parts: list[str], keep: set[int]) -> str:
+    """残す欄を並べ、省いた欄の続きを 1 つの `…` にしてつなぐ。"""
+    out: list[str] = []
+    for i, part in enumerate(parts):
+        if i in keep:
+            out.append(part)
+        elif not out or out[-1] != "…":
+            out.append("…")
+    return ROW_SEPARATOR.join(out)
 
 
 def column_label(location: Location, masker: Masker) -> str:
@@ -327,11 +380,18 @@ def _stats_markdown(stats: StatsSummary | None) -> list[str]:
             lines.append(f"  - {OUTCOME_LABEL[key]}: {outcomes[key]:,} 件")
     lines += [
         "",
-        f"### ラベルの後ろ {PATTERN_WIDTH} 文字の型（件数の多い順に上位 {PATTERN_TOP}）",
+        f"### 値を採れなかった箇所の、ラベルの後ろ {PATTERN_WIDTH} 文字の型"
+        f"（件数の多い順に上位 {PATTERN_TOP}）",
         "",
-        "3 文字以上の ASCII の英数字・記号の並び（ラベルの語を除く）と、検出した値は `•••` に"
-        "してある。改行は `⏎`、タブは `⇥`、空白は `␣` で示す。"
-        f"型は全部で {stats.pattern_kinds:,} 種類。",
+    ]
+    if not stats.patterns:
+        lines += ["値を採れなかった箇所はありません。", ""]
+        return lines
+    lines += [
+        "値を採れなかった箇所（捨てた、値が無かった）の型だけを並べる（値を採った件数は、"
+        "上の件数で示す）。3 文字以上の ASCII の英数字・記号の並び（ラベルの語を除く）と、"
+        "検出した値は `•••` にしてある。改行は `⏎`、タブは `⇥`、空白は `␣` で示す。"
+        f"値を採れなかった箇所の型は、全部で {stats.pattern_kinds:,} 種類。",
         "",
         "| 番号 | 型 | 件数 | 内訳 |",
         "|---|---|---|---|",

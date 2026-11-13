@@ -1,8 +1,9 @@
 """取りこぼしの集計（12.1）。
 
 ラベルと値の検出器（detectors.label.scan）で、ラベルが当たった箇所ごとに、結果（値を採った、
-値が無かった、どの理由で捨てた）を数え、ラベルの後ろ 12 文字の書き方の型を、件数の多い順に
-上位 20 まで出す。表と URL の検出器、表示するパスの単位は数えない。
+値が無かった、どの理由で捨てた）を数え、値を採れなかった箇所（捨てた、値が無かった）の、ラベルの
+後ろ 12 文字の書き方の型を、件数の多い順に上位 20 まで出す（値を採った件数は、結果ごとの件数で
+示す）。表と URL の検出器、表示するパスの単位は数えない。
 
 型は、前後の文脈と同じ伏せ方（7.1）で、すべての検出が終わってから作る。伏せてから 12 文字に
 切る（切ってから伏せると、切れた値の一部が残るため）。単位の全体を最後まで持たないよう、走査の
@@ -101,11 +102,16 @@ class LabelStats:
         self._samples.extend(other._samples)
 
     def summarize(self, masker: Masker) -> StatsSummary:
-        """すべての検出が終わった後に、件数と型の上位を作る。"""
+        """すべての検出が終わった後に、件数と型の上位を作る。
+
+        件数は、値を採った箇所を含めて数える。型は、値を採れなかった箇所だけから作る。
+        """
         outcomes = dict.fromkeys(OUTCOMES, 0)
         by_pattern: dict[str, Counter[str]] = {}
         for sample in self._samples:
             outcomes[sample.outcome] += 1
+            if sample.outcome == TAKEN:
+                continue
             pattern = masker.window_pattern(
                 sample.text,
                 sample.start,
@@ -137,7 +143,11 @@ class PatternCount:
 
 @dataclass
 class StatsSummary:
-    """取りこぼしの集計の結果。outcomes は OUTCOMES のすべての種類の件数（0 件を含む）。"""
+    """取りこぼしの集計の結果。
+
+    outcomes は OUTCOMES のすべての種類の件数（0 件を含む。値を採った箇所も含む）。patterns は、
+    値を採れなかった箇所の型の上位、pattern_kinds はその型の種類の数。
+    """
 
     total: int
     outcomes: dict[str, int]
