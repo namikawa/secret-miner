@@ -12,21 +12,14 @@ from __future__ import annotations
 
 import bisect
 import re
-import string
 import unicodedata
 from collections.abc import Iterable
 
 from .detectors import Hit
-from .normalize import alnum_to_halfwidth, is_fullwidth_alnum, to_halfwidth, word_key
+from .normalize import alnum_to_halfwidth, to_halfwidth, word_key
 from .sources import Unit
 
 CONTEXT_WIDTH = 40
-_RUN_RE = re.compile(r"[!-~]{3,}")
-_PUNCT = string.punctuation
-
-
-def _run_char(c: str) -> bool:
-    return "!" <= c <= "~" or is_fullwidth_alnum(c)
 
 
 def char_classes(value: str) -> str:
@@ -102,6 +95,91 @@ def _collect(
         i = region.find(value, i + 1)
 
 
+# この長さ以上の並びだけを索引に入れる。短い並びの端は、その場で数えて探す
+_LONG_RUN = 256
+_ANY_RUN_RE = re.compile(r"[!-~]+")
+_LONG_RUN_RE = re.compile(rf"[!-~]{{{_LONG_RUN},}}")
+_ALNUM_RE = re.compile(r"[A-Za-z0-9]")
+
+
+class _UnitRuns:
+    """検査の単位の中の、伏せ字用の値らしい文字列の並び（前後の文脈を作るときに使う）。
+
+    並びは、全角の英数字を半角にした写しの上で、ASCII の英数字・記号の続く区間とする。
+    長い並び（空白の無い 1 行の JSON など）の両端を、文脈ごとに数え直さないよう、長い並びの
+    区間を 1 回だけ索引にする。並びの一部の伏せ字（ラベルの語の例外を含む）は、前後の記号を
+    除いた部分の両端を探して決めるので、並びの長さによらない時間で済む。
+    """
+
+    def __init__(self, unit: Unit, label_words: frozenset[str]) -> None:
+        self.unit = unit
+        self.norm = alnum_to_halfwidth(unit.text)
+        self._reversed: str | None = None
+        self._long_starts: list[int] = []
+        self._long_ends: list[int] = []
+        for match in _LONG_RUN_RE.finditer(self.norm):
+            self._long_starts.append(match.start())
+            self._long_ends.append(match.end())
+        self._label_words = label_words
+        self._label_max = max((len(w) for w in label_words), default=0)
+
+    def _run_at(self, pos: int) -> tuple[int, int]:
+        """pos（並びの中の位置）を含む並びの全体。"""
+        i = bisect.bisect_right(self._long_starts, pos) - 1
+        if i >= 0 and pos < self._long_ends[i]:
+            return self._long_starts[i], self._long_ends[i]
+        norm = self.norm
+        start = pos
+        while start > 0 and "!" <= norm[start - 1] <= "~":
+            start -= 1
+        end = pos + 1
+        while end < len(norm) and "!" <= norm[end] <= "~":
+            end += 1
+        return start, end
+
+    def runs_in(self, lo: int, hi: int) -> list[tuple[int, int]]:
+        """[lo, hi) と重なる、3 文字以上の並びの全体。"""
+        out = []
+        for match in _ANY_RUN_RE.finditer(self.norm, lo, hi):
+            start, end = match.span()
+            if start == lo or end == hi:
+                start, end = self._run_at(start)
+            if end - start >= 3:
+                out.append((start, end))
+        return out
+
+    def _last_alnum(self, start: int, end: int) -> int:
+        """[start, end) の最後の英数字の位置（start 以上に英数字があること）。"""
+        if self._reversed is None:
+            self._reversed = self.norm[::-1]
+        n = len(self.norm)
+        match = _ALNUM_RE.search(self._reversed, n - end, n - start)
+        assert match is not None
+        return n - 1 - match.start()
+
+    def piece_masks(self, start: int, end: int) -> list[tuple[int, int, str]]:
+        """並びの一部（検出した値の区間を除いた残り）の伏せる区間を返す。
+
+        前後の記号を除いた部分がラベルの語なら、その部分だけを伏せない。残りは、英数字を
+        含むか、記号だけで 3 文字以上なら伏せる。3 文字未満の記号（`:`、`=`、`":` など）は残す。
+        """
+        first = _ALNUM_RE.search(self.norm, start, end)
+        if first is None:
+            # 記号だけ
+            return [(start, end, mask_run(end - start))] if end - start >= 3 else []
+        core_start = first.start()
+        core_end = self._last_alnum(core_start, end) + 1
+        if core_end - core_start <= self._label_max and (
+            word_key(self.norm[core_start:core_end]) in self._label_words
+        ):
+            masks = []
+            for ps, pe in ((start, core_start), (core_end, end)):
+                if pe - ps >= 3:
+                    masks.append((ps, pe, mask_run(pe - ps)))
+            return masks
+        return [(start, end, mask_run(end - start))]
+
+
 class Masker:
     """今回検出した値を持ち、出力する文字列を伏せる。"""
 
@@ -148,6 +226,7 @@ class Masker:
         # 見せる接頭辞に含まれうる短い値（接頭辞を見せてよいかの確認に使う）
         self._short_values = [v for v in prefixes if len(v) <= longest_prefix]
         self._label_words = label_words
+        self._runs_cache: _UnitRuns | None = None
         # 単位ごとの候補（開始の位置の順）。文脈を作るときに、窓にかかる候補だけを探すため
         by_unit: dict[int, list[Hit]] = {}
         for hit in hits:
@@ -207,26 +286,13 @@ class Masker:
         out.append(text[pos:])
         return "".join(out)
 
-    def _piece_masks(self, start: int, segment: str) -> list[tuple[int, int, str]]:
-        """並びの一部（検出した値の区間を除いた残り）の伏せる区間を返す。
-
-        前後の記号を除いた部分がラベルの語なら、その部分だけを伏せない。残りは、英数字を
-        含むか、記号だけで 3 文字以上なら伏せる。3 文字未満の記号（`:`、`=`、`":` など）は残す。
-        """
-        core = segment.strip(_PUNCT)
-        if core and word_key(core) in self._label_words:
-            head = segment.index(core)
-            rests = [(0, head), (head + len(core), len(segment))]
-        else:
-            rests = [(0, len(segment))]
-        masks = []
-        for ps, pe in rests:
-            rest = segment[ps:pe]
-            if not rest:
-                continue
-            if any(c.isalnum() for c in rest) or len(rest) >= 3:
-                masks.append((start + ps, start + pe, mask_run(pe - ps)))
-        return masks
+    def _runs(self, unit: Unit) -> _UnitRuns:
+        """検査の単位の並びの索引（直前に使った単位のものを使い回す）。"""
+        cached = self._runs_cache
+        if cached is None or cached.unit is not unit:
+            cached = _UnitRuns(unit, self._label_words)
+            self._runs_cache = cached
+        return cached
 
     def context(self, unit: Unit, hit: Hit) -> str:
         """候補の前後の文脈を、伏せてから前後 40 文字に切って返す。"""
@@ -253,17 +319,8 @@ class Masker:
         masks = list(values)
         # 伏せ字用の値らしい文字列: ASCII の英数字・記号（全角の英数字を含む）の並び。
         # 全角の記号（「：」など）は区切りとして扱う。窓の端にかかる並びは、全体を見てから伏せる
-        a = ws
-        while a > 0 and _run_char(text[a - 1]):
-            a -= 1
-        b = we
-        while b < n and _run_char(text[b]):
-            b += 1
-        runs_text = alnum_to_halfwidth(text[a:b])
-        for run in _RUN_RE.finditer(runs_text):
-            rs, re_ = run.start() + a, run.end() + a
-            if re_ <= ws or rs >= we:
-                continue
+        runs = self._runs(unit)
+        for rs, re_ in runs.runs_in(ws, we):
             # 値の区間を除いた残りを、それぞれ伏せる
             pieces = [(rs, re_)]
             for vs, ve, _ in values:
@@ -278,7 +335,7 @@ class Masker:
                         next_pieces.append((ve, pe))
                 pieces = next_pieces
             for ps, pe in pieces:
-                masks.extend(self._piece_masks(ps, runs_text[ps - a : pe - a]))
+                masks.extend(runs.piece_masks(ps, pe))
         masks.sort()
 
         parts = ["…"] if ws > 0 else []

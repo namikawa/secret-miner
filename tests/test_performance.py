@@ -1,26 +1,29 @@
-"""所要時間の試験（12.2）。PR 2 の受け入れ基準 4 と、検出した値の数に対する書き出しの所要時間。
+"""所要時間の試験（12.2）。PR 2 の受け入れ基準 4、PR 3a の受け入れ基準 4 と、検出した値の数に
+対する書き出しの所要時間。
 
-すべての規則をかけて、改行の無い 100 万字の CSV の欄（英数字と記号が混ざり、規則の前置きの
-キーワードを含むもの）の所要時間が、10 万字のときの 10 倍程度に収まる（式によって急に遅く
-ならない）ことを確かめる。時間の揺れで不安定にならないよう、比の上限は 15 倍にし、何回か
-測った最短の時間で比べる。
+すべての規則とラベルと値の検出器をかけて、改行の無い 100 万字の CSV の欄（英数字と記号が混ざり、
+規則の前置きのキーワードと、ラベルの語と区切り記号を含むもの）の所要時間が、10 万字のときの
+10 倍程度に収まる（式によって急に遅くならない）ことを確かめる。時間の揺れで不安定にならない
+よう、比の上限は 15 倍にし、何回か測った最短の時間で比べる。
 """
 
 from __future__ import annotations
 
 import csv
+import json
 import random
 import time
 
 from fakes import FakeFactory
 
 from secret_miner import cli
-from secret_miner.detectors import known
+from secret_miner.detectors import known, label
 from secret_miner.filters import merge_hits
-from secret_miner.rules import load_known_rules
+from secret_miner.rules import load_known_rules, load_labels
 from secret_miner.sources import Entry, FileRecord, ScanSettings, Unit, read_units
 
 RULES = load_known_rules()
+LABELS = load_labels()
 RATIO_LIMIT = 15
 
 _ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
@@ -46,6 +49,26 @@ _NEAR_MISSES = [
     "1//0",
     "ya29.",
 ]
+# ラベルの語と区切り記号（値の切り出し、包みの記号、注記、`key=value` の切れ目も通す）
+_LABEL_PIECES = [
+    "パスワード：",
+    "パスワードは",
+    "PW: ",
+    "PW・・・",
+    "【暗証番号】",
+    "パスワード（初期）：",
+    "**パスワード**：「",
+    "ID/PW：",
+    "DB_PASSWORD=",
+    '"password": "',
+    "token=",
+    "&secret=",
+    "合言葉：",
+    "password is ",
+    "ﾊﾟｽﾜｰﾄﾞ:",
+    "パス：",
+    "https://example.com/?pw=",
+]
 
 
 def build_text(n: int, seed: int = 20261113) -> str:
@@ -67,6 +90,8 @@ def build_text(n: int, seed: int = 20261113) -> str:
                 + "IA"
                 + "".join(rng.choice("ABCDEFGHJKLMNPQRSTUVWXYZ234567") for _ in range(16))
             )
+        elif r < 0.32:
+            piece = rng.choice(_LABEL_PIECES)
         elif r < 0.7:
             piece = "".join(rng.choice(_ALNUM) for _ in range(rng.randint(1, 80)))
         else:
@@ -96,7 +121,7 @@ def best_time(unit: Unit, repeat: int) -> tuple[float, int]:
     count = 0
     for _ in range(repeat):
         started = time.perf_counter()
-        count = len(merge_hits(known.detect(unit, RULES)))
+        count = len(merge_hits(known.detect(unit, RULES) + label.detect(unit, LABELS)))
         best = min(best, time.perf_counter() - started)
     return best, count
 
@@ -111,6 +136,9 @@ def test_million_chars_scale_linearly(tmp_path):
 
     small_unit = csv_field(tmp_path, "small.csv", small)
     big_unit = csv_field(tmp_path, "big.csv", big)
+    # 試験の前提: ラベルの検出器も値を拾い、値を捨てる経路も通る
+    results = label.scan(small_unit, LABELS)
+    assert any(r.hit for r in results) and any(r.reason for r in results)
     small_time, small_hits = best_time(small_unit, 5)
     big_time, big_hits = best_time(big_unit, 2)
     assert small_hits > 0 and big_hits > small_hits
@@ -186,4 +214,51 @@ def test_aws_pairs_on_one_line_scale_linearly(tmp_path):
     assert len(hits) > 1000 and {h.confidence for h in hits} == {"high"}
     small_time, _ = best_time(small_unit, 5)
     big_time, _ = best_time(big_unit, 2)
+    assert big_time <= small_time * RATIO_LIMIT, (small_time, big_time)
+
+
+# ---------------------------------------------------------------------------
+# 空白の無い長い 1 行に、検出が密に並ぶとき（圧縮した JSON など）
+
+
+def _json_line(n: int, seed: int = 20261113) -> str:
+    f = FakeFactory(seed)
+    records: list[str] = []
+    size = 0
+    while size < n:
+        record = f'{{"user":"u{len(records)}","password":"{f.mixed(11)}"}}'
+        records.append(record)
+        size += len(record) + 1
+    return "[" + ",".join(records) + "]"
+
+
+def _json_scan_time(tmp_path, n: int, repeat: int) -> tuple[float, int]:
+    data = tmp_path / f"json{n}"
+    data.mkdir()
+    (data / "a.json").write_text(_json_line(n), encoding="utf-8")
+    best = float("inf")
+    count = 0
+    for i in range(repeat):
+        out = tmp_path / f"jout{n}-{i}"
+        started = time.perf_counter()
+        code = cli.main(["scan", str(data), "--out", str(out)])
+        best = min(best, time.perf_counter() - started)
+        assert code == 1
+        (run_dir,) = list(out.iterdir())
+        count = len(json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))["findings"])
+    return best, count
+
+
+def test_dense_findings_on_one_long_line_scale_linearly(tmp_path, monkeypatch, capsys):
+    """1 行の JSON の検査から書き出しまでが、長さを 10 倍にしても 15 倍以内に収まる。
+
+    前後の文脈を作るたびに、空白の無い並びの全体を調べ直す作りなら、検出の数と並びの長さの
+    積で遅くなり、100 倍近くになる。
+    """
+    monkeypatch.chdir(tmp_path)
+    small_time, small_count = _json_scan_time(tmp_path, 10_000, 3)
+    big_time, big_count = _json_scan_time(tmp_path, 100_000, 1)
+    capsys.readouterr()
+    # 試験の前提: パスワードの値をすべて拾っている
+    assert small_count > 200 and big_count > 9 * small_count
     assert big_time <= small_time * RATIO_LIMIT, (small_time, big_time)

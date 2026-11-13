@@ -1,0 +1,66 @@
+# 値の判定に使う語の一覧（設計書の 6.3・6.7）
+#
+# ラベルなどの検出器が切り出した値を、捨てるか、確度を下げるかを決めるのに使う。
+# 英字の語は、英字を小文字にして、値の全体と照らす（prefixes と code_roots は先頭と照らす）。
+
+[labels]
+# 値が強くても確度を「低」にするラベルの語
+low = ["Cookie"]
+# 区切り記号に続く日本語の値を拾うラベルの語
+phrase = ["合言葉", "パスフレーズ", "秘密の質問の答え"]
+
+[phrase]
+# 日本語の値がこれらの語を含めば、値でなく言及として捨てる
+mention = [
+    "別途", "後ほど", "送り", "連絡", "お知らせ", "変更", "なし", "不要", "同上", "忘れ",
+    "口頭", "未定",
+]
+
+[follow]
+# 値の直後にこれらの語が続けば捨てる（`8文字以上` など）
+units = ["文字", "桁", "回", "日", "年", "以上", "以下", "未満"]
+# 区切りが「は」か空白のとき、値の直後にこれらの語が続けば捨てる（`PW は Slack で送ります` など）
+particles = ["で", "に", "を", "から", "の", "参照"]
+# particles の例外。値の直後がこれらの語なら捨てない
+particle_exceptions = ["です"]
+
+[mask]
+# 伏せ字・空欄に使う文字。値がこれらの文字だけなら捨てる（`****`、`xxxx`、`●●●`、`-`）
+chars = "*xX●•○◯■□×?#-_.…・"
+# 伏せ字・空欄を表す語
+words = ["n/a", "na", "tbd", "tba"]
+
+[template]
+# 値の全体がこれらの語なら、コードの型や値として捨てる
+words = [
+    "string", "str", "null", "nil", "undefined", "true", "false", "int", "integer", "bool",
+    "boolean", "object", "char", "varchar", "text",
+]
+# ひな形の先頭の語。値がこれで始まれば捨てる（`your-api-key`、`YOUR_ACCESS_TOKEN` など）
+prefixes = ["your"]
+# コードの式の先頭の名前。`<名前>.<名前>` の形の値の先頭がこれなら捨てる
+# （`process.env.X`、`config.password` など）
+code_roots = [
+    "os", "process", "env", "config", "conf", "cfg", "settings", "self", "this", "secrets",
+    "params", "request", "req", "options", "opts", "app", "ctx", "context", "vars", "props",
+    "window", "system", "credentials", "args", "import",
+]
+
+[descriptive]
+# 説明に使う英単語。値の全体がこれらの語なら捨てる
+words = [
+    "required", "optional", "none", "hidden", "same", "see", "below", "above", "todo",
+    "empty", "blank", "unknown", "unset", "notset", "nothing", "example", "sample", "dummy",
+    "placeholder", "here", "omitted", "redacted", "masked", "removed", "invalid", "valid",
+]
+
+[weak]
+# 既定値・弱いパスワードに見える値。捨てずに確度を「低」にする
+words = [
+    "password", "passw0rd", "p@ssw0rd", "p@ssword", "password1", "password123", "pass",
+    "pass123", "changeme", "change_me", "admin", "admin123", "administrator", "root", "toor",
+    "guest", "test", "test123", "demo", "user", "default", "secret", "letmein", "welcome",
+    "qwerty", "abc123", "iloveyou", "master", "login", "hello", "1234", "12345", "123456",
+    "1234567", "12345678", "123456789", "1234567890", "0000", "00000000", "1111", "111111",
+    "000000",
+]

@@ -2,6 +2,8 @@
 
 規則の正規表現を、全角を半角にした写しに対して re.ASCII で実行する。前置きのキーワードが
 どれも単位に無ければ、その規則の正規表現は実行しない。値が規則の ignore_values に当たれば捨てる。
+値の形が決まっていない規則（free_form）の値は、伏せ字・空欄とひな形・変数の参照（6.7。
+`Bearer YOUR_ACCESS_TOKEN` など）なら捨てる。
 
 AWS のアクセスキー ID は、単独では確度「中」にする。同じ検査の単位の中で、同じ行か前後 3 行に
 40 文字の英数字と `/` `+` の並び（前後が英数字・`/`・`+` でないもの。英大文字と英小文字の両方を
@@ -16,6 +18,7 @@ import re
 
 from ..rules import Rule
 from ..sources import Unit
+from ..values import free_form_reason
 from . import Hit
 
 AWS_KEY_ID_RULE = "aws-access-key-id"
@@ -39,6 +42,8 @@ def detect(unit: Unit, rules: list[Rule]) -> list[Hit]:
             if start < 0 or start == end:
                 continue
             if rule.ignore_values and rule.ignored(unit.norm[start:end]):
+                continue
+            if rule.free_form and free_form_reason(unit.norm[start:end]) is not None:
                 continue
             hits.append(Hit(unit, start, end, rule, rule.confidence, [rule.id]))
     _pair_aws(unit, rules, hits)

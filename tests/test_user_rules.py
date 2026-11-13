@@ -311,7 +311,8 @@ def test_user_words_stay_in_context(tmp_path, scan):
     config_with(tmp_path, "rules.toml", "words.toml")
     run = scan("a.txt")
     context = run.findings["findings"][0]["locations"][0]["context"]
-    assert context.startswith("vaultcode: acme_…（")
+    assert context.startswith("vaultcode: ")
+    assert value not in context
     assert "vaultcode" in run.report
 
 

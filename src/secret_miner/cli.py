@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from . import __version__
-from .detectors import Hit, known
+from .detectors import Hit, known, label
 from .filters import merge_hits
 from .mask import Masker
 from .report import (
@@ -299,7 +299,7 @@ def run_scan(args: argparse.Namespace) -> int:
                 file_raw_hits = []
                 continue
             assert isinstance(unit, Unit)
-            found = known.detect(unit, rules)
+            found = known.detect(unit, rules) + label.detect(unit, labels)
             if found:
                 file_raw_hits.extend(found)
                 file_hits.extend(merge_hits(found))
@@ -309,7 +309,8 @@ def run_scan(args: argparse.Namespace) -> int:
 
     # 表示するパスも検査の単位にする（5.1）
     for record in records:
-        found = known.detect(Unit(record.path, record.path, "path"), rules)
+        path_unit = Unit(record.path, record.path, "path")
+        found = known.detect(path_unit, rules) + label.detect(path_unit, labels)
         raw_hits.extend(found)
         hits.extend(merge_hits(found))
 
