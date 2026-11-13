@@ -14,7 +14,8 @@
 - ラベルと区切り記号の間の飾り（`**`、`__`、バッククォート、引用符、閉じ括弧）と、括弧書きか
   `※` で始まる 15 文字までの注記を読み飛ばす。括弧で囲んだラベル（`【パスワード】`、`[PW]`、
   `<PW>`）は、閉じ括弧を区切りとみなす
-- URL の中では働かない（URL の中の値は URL の検出器が扱う）
+- URL の中では働かない（URL の中の値は URL の検出器が扱う）。URL の直後に続く `<…>`（URL は `<` の
+  手前で終わる）も、URL の中のひな形（`postgres://user:<password>@host/db`）とみなし、ラベルを探さない
 
 ラベルが当たった箇所ごとに、値を採ったか、値が無かったか、どの理由で捨てたか（values.Reason）を
 返す（scan）。detect は、採った値の候補（Hit）だけを返す。
@@ -37,9 +38,9 @@ from ..extract import (
     skip_spaces,
     url_spans,
 )
-from ..normalize import word_key
+from ..normalize import to_halfwidth, word_key
 from ..rules import Labels, Rule
-from ..sources import Unit
+from ..sources import Unit, strip_header_note
 from ..values import (
     Reason,
     confidence,
@@ -91,6 +92,12 @@ _LINE_BREAKS = "\r\n\u2028\u2029"
 _SPACES = " \t\u00a0"
 # ID の語を探す範囲（`ID/PW` の形）
 _ID_WINDOW = 40
+# URL の直後に続く `<…>` を、URL の中のひな形とみなす長さの上限
+_URL_TEMPLATE_MAX = 64
+# 表の欄をラベルとして照らす長さの上限（長い欄はラベルとみなさない）
+CELL_LABEL_MAX = 200
+# 表の欄の前後から外す飾りと区切り（`**PW**`、`【パスワード】`、`パスワード：`）
+_CELL_DECORATIONS = " \t\u00a0*_`\"'【】[]<>「」『』:="
 
 
 def _ascii_alnum(c: str) -> bool:
@@ -206,6 +213,31 @@ class Matcher:
         self.id_pair = re.compile(
             f"(?:{id_pattern})[ \\u00a0]?/[ \\u00a0]?\\Z", re.IGNORECASE | re.ASCII
         )
+
+    def cell_label(self, cell: str, *, whole: bool) -> LabelInfo | None:
+        """表の欄のラベル（パスワード系かシークレット系）。ラベルでなければ None。
+
+        末尾の括弧書きと `※` 以降、前後の飾りと区切り（`**`、括弧、`：`）を外してから照らす。
+        whole が真なら、欄の全体がラベルの語のときだけ（横の並びのラベルの欄）、偽なら、欄が
+        ラベルの語で終わるとき（列の見出し。`パスワード変更日` は終わらないので当たらない）。
+        語の見分け方は、ラベルと値の検出器と同じ（`bypass` は当たらない）。「パス」は、欄の全体が
+        「パス」のときだけ（`ファイルパス`、`URL のパス` を除くため）。
+        """
+        if len(cell) > CELL_LABEL_MAX:
+            return None
+        norm = to_halfwidth(strip_header_note(cell)).strip(_CELL_DECORATIONS)
+        n = len(norm)
+        for start in range(1 if whole else n):
+            match = self.pattern.fullmatch(norm, start)
+            if match is None:
+                continue
+            info = self.info.get(canonical(match.group()))
+            if info is None or (info.pas and start > 0):
+                continue
+            if _accept(norm, start, n, info) is None:
+                continue
+            return info
+        return None
 
     def id_before(self, norm: str, start: int) -> bool:
         """ラベルの直前が `<ID の語>/` か（`ID/PW`、`ユーザー名／パスワード`）。"""
@@ -327,6 +359,23 @@ def _url_end_at(urls: list[tuple[int, int]], starts: list[int], pos: int) -> int
     return None
 
 
+def _url_templates(norm: str, urls: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """URL の直後に続く `<…>` の範囲（`https://user:<password>@host` の `<password>`）。
+
+    URL の範囲は `<` の手前で終わるので、URL の中に書いたひな形は URL の外に出る。そのラベルの語を
+    括弧で囲んだラベルと読むと、後ろの `@host/…` を値として拾ってしまうため、ラベルを探さない。
+    """
+    templates: list[tuple[int, int]] = []
+    n = len(norm)
+    for _, end in urls:
+        if end >= n or norm[end] != "<":
+            continue
+        close = norm.find(">", end + 1, end + 2 + _URL_TEMPLATE_MAX)
+        if close > end + 1 and not any(c in _LINE_BREAKS for c in norm[end + 1 : close]):
+            templates.append((end, close + 1))
+    return templates
+
+
 def _starts_japanese(norm: str, pos: int) -> bool:
     pos = skip_spaces(norm, phrase_start(norm, pos))
     if pos >= len(norm):
@@ -445,6 +494,8 @@ def scan(unit: Unit, labels: Labels) -> list[LabelResult]:
     n = len(norm)
     urls = url_spans(norm) if "://" in norm else []
     url_starts = [s for s, _ in urls]
+    templates = _url_templates(norm, urls) if urls else []
+    template_starts = [s for s, _ in templates]
     results: list[LabelResult] = []
     pos = 0
     while pos < n:
@@ -453,6 +504,8 @@ def scan(unit: Unit, labels: Labels) -> list[LabelResult]:
             break
         start, end = match.span()
         url_end = _url_end_at(urls, url_starts, start)
+        if url_end is None and templates:
+            url_end = _url_end_at(templates, template_starts, start)
         if url_end is not None:
             pos = url_end
             continue

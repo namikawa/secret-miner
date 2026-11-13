@@ -598,6 +598,37 @@ def test_no_label_inside_url(text):
 
 
 @pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "例: postgres://user:<password>@localhost/db",
+        "https://user:<password>@example.com/",
+        "https://user:<PW>@example.com/ と書く",
+        "postgres://user:<your-password>@localhost/db",
+    ],
+)
+def test_no_label_in_template_right_after_url(unit_of, where, text):
+    """URL の直後に続く `<…>` は URL の中のひな形とみなし、括弧で囲んだラベルと読まない。"""
+    unit = unit_of(text, where)
+    assert label.scan(unit, LABELS) == []
+    assert hits(unit) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://example.com/ <PW>{v}",
+        "URL: https://example.com/login\n<PW>{v}",
+        "<PW>{v} https://example.com/",
+        "https://example.com/ を開き <PW>: {v}",
+    ],
+)
+def test_bracket_label_not_after_url(text):
+    """URL に続かない `<PW>` は、今までどおり括弧で囲んだラベルとして読む。"""
+    assert label_values(text.format(v=STRONG)) == [STRONG]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
 def test_known_inside_url(unit_of, where):
     webhook = F.slack_webhook()
     text = f"通知の token: {webhook.text} を使う。PW: {STRONG}"

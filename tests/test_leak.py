@@ -261,9 +261,14 @@ def test_contained_value_elsewhere_is_masked(tmp_path, capsys, monkeypatch, wher
     raw_json = (run_dir / "findings.json").read_text(encoding="utf-8")
     doc = json.loads(raw_json)
 
-    # 試験の前提: URL の 1 件にまとまり、根拠に API キーの規則が載る
+    # 試験の前提: URL の 1 件にまとまり、根拠に API キーの規則と、URL の中のクエリの規則が載る
     (finding,) = doc["findings"]
-    assert finding["rule_ids"] == ["google-chat-webhook-url", "google-api-key"]
+    assert finding["rule_ids"] == [
+        "google-chat-webhook-url",
+        "google-api-key",
+        "url-ambiguous",
+        "url-credential",
+    ]
     # パスの中の API キーは、見せてよい接頭辞と長さの伏せ字になる
     (location,) = finding["locations"]
     assert f"backup_{key[:4]}…（{len(key)} 文字）" in location["path"]
