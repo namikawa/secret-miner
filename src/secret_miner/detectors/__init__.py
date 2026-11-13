@@ -1,0 +1,28 @@
+"""検出器。各検出器は検査の単位を受け取り、候補（Hit）を返す。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from ..rules import Rule
+from ..sources import Unit
+
+
+@dataclass
+class Hit:
+    """候補。start と end は検査の単位の中の位置（元の文字列と写しで同じ）。
+
+    rule は表示に使う規則（まとめたときは確度の最も高いもの）、rule_ids は根拠のすべて。
+    """
+
+    unit: Unit
+    start: int
+    end: int
+    rule: Rule
+    confidence: str
+    rule_ids: list[str] = field(default_factory=list)
+
+    @property
+    def value(self) -> str:
+        """元の文字列から切り出した値。"""
+        return self.unit.text[self.start : self.end]

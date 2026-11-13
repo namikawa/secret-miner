@@ -1,0 +1,46 @@
+# 語の一覧
+#
+# このバージョンでは、次の 2 つにだけ使う。
+#   - 伏せ字の例外: 前後の文脈で、ASCII の並びがこれらの語（前後の記号を除く）なら伏せない
+#   - CSV・TSV の見出しの行の判定: 欄がこれらの語（password・secret・id）と一致するかを見る
+#
+# 照らすときは、全角の英数字を半角に、英字を小文字にし、空白を除き、長音の異体を「ー」にそろえる。
+
+[password]
+# パスワード系のラベルの語
+words = [
+    "パスワード", "パス", "PW", "PWD", "PASS", "passwd", "password", "passcode",
+    "パスコード", "暗証番号", "PIN", "合言葉", "パスフレーズ", "passphrase",
+    "秘密の質問の答え", "初期パスワード", "仮パスワード", "解凍パスワード",
+    "Wi-Fi のパスワード", "ネットワークキー", "事前共有キー", "セキュリティキー",
+    "回復キー", "リカバリーコード", "バックアップコード", "P/W",
+]
+
+[secret]
+# シークレット系のラベルの語
+words = [
+    "シークレット", "secret", "client secret", "client_secret", "API キー", "api_key",
+    "apikey", "api-key", "アクセスキー", "access_key", "シークレットキー", "secret_key",
+    "アクセストークン", "access_token", "リフレッシュトークン", "refresh_token",
+    "トークン", "token", "認証キー", "暗号化キー", "秘密鍵", "private_key",
+    "接続文字列", "認証情報", "資格情報", "credentials", "チャネルシークレット",
+    "チャネルアクセストークン", "X-API-Key", "X-ChatWorkToken", "X-Cybozu-API-Token",
+    "X-Cybozu-Authorization", "Proxy-Authorization", "Authorization", "Bearer", "Basic",
+    "Cookie",
+]
+
+[id]
+# ID の語（値は拾わず、表の見出しと近接の手がかりに使う）
+words = [
+    "ID", "ログイン ID", "ログインID", "ユーザー ID", "ユーザー名", "user", "username",
+    "user_id", "userid", "login", "login_id", "アカウント", "アカウント名", "account",
+    "メールアドレス", "メール", "email", "e-mail", "mail",
+]
+
+[proximity]
+# 近接の語
+words = [
+    "認証", "ログイン", "ログイン情報", "接続情報", "アカウント情報", "ID/PW", "Basic 認証",
+    "ベーシック認証", "サインイン", "管理画面", "FTP", "SSH", "VPN", "SSID",
+    "テストアカウント", "共有アカウント", "credentials",
+]
