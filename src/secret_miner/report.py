@@ -17,7 +17,14 @@ from .detectors import Hit
 from .mask import Masker, literal
 from .rules import CONFIDENCE_LABEL, CONFIDENCE_RANK, Rule
 from .sources import FileRecord, Location
-from .stats import OUTCOME_LABEL, OUTCOMES, PATTERN_TOP, PATTERN_WIDTH, StatsSummary
+from .stats import (
+    DISCARD_REASONS,
+    OUTCOME_LABEL,
+    OUTCOMES,
+    PATTERN_TOP,
+    PATTERN_WIDTH,
+    StatsSummary,
+)
 
 STATUS_LABEL = {
     "scanned": "検査済み",
@@ -362,7 +369,8 @@ def _stats_markdown(stats: StatsSummary | None) -> list[str]:
     lines = ["## 取りこぼしの集計", ""]
     lines.append(
         "ラベルと値の検出で、ラベルの語が当たった箇所ごとの結果。表と URL の検出、ファイルのパスは"
-        "数えない。値を採れなかった書き方を見つけるために使う。"
+        "数えない。表の見出しの欄やラベルだけの欄は、値を表の検出器が見るので、別に数える。"
+        "値を採れなかった書き方を見つけるために使う。"
     )
     lines.append("")
     if stats is None or stats.total == 0:
@@ -372,10 +380,11 @@ def _stats_markdown(stats: StatsSummary | None) -> list[str]:
     lines += [
         f"- ラベルが当たった箇所: {stats.total:,} 件",
         f"- {OUTCOME_LABEL['taken']}: {outcomes['taken']:,} 件",
+        f"- {OUTCOME_LABEL['table_label']}: {outcomes['table_label']:,} 件",
         f"- {OUTCOME_LABEL['no_value']}: {outcomes['no_value']:,} 件",
         f"- 値を捨てた: {stats.discarded:,} 件",
     ]
-    for key in OUTCOMES[2:]:
+    for key in DISCARD_REASONS:
         if outcomes[key]:
             lines.append(f"  - {OUTCOME_LABEL[key]}: {outcomes[key]:,} 件")
     lines += [
@@ -412,6 +421,7 @@ def _stats_json(stats: StatsSummary | None) -> dict:
     return {
         "labels": stats.total,
         "taken": stats.outcomes["taken"],
+        "table_label": stats.outcomes["table_label"],
         "no_value": stats.outcomes["no_value"],
         "discarded": stats.discarded,
         "by_outcome": dict(stats.outcomes),

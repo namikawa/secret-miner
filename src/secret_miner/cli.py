@@ -332,14 +332,18 @@ def detect_unit(
     箇所の結果を足す（取りこぼしの集計。表示するパスの単位は足さない）。
     """
     results = label.scan(unit, labels)
-    if stats is not None and unit.kind != "path":
-        stats.add(unit, results)
     label_hits = [r.hit for r in results if r.hit is not None]
     found = known.detect(unit, rules) + url.detect(unit)
     if unit.kind == "path":
         return found + label_hits
     tables = table.detect_markdown(unit, labels)
-    return found + table.drop_header_words(label_hits, tables, labels) + tables.hits
+    header_drops: set[int] = set()
+    kept = table.drop_header_words(label_hits, tables, labels, header_drops)
+    if stats is not None:
+        # 表のラベルの欄（値は表の検出器が見る）は、集計で「値が無かった」と数えない
+        flags = table.table_label_results(unit, results, header_drops, tables, labels)
+        stats.add(unit, results, flags)
+    return found + kept + tables.hits
 
 
 def _settle(found: list[Hit], policy: Policy, allowed_path: bool) -> list[Hit]:

@@ -113,10 +113,16 @@ def test_table_url_and_path_are_not_counted(tmp_path, scan):
     rule_ids = {rid for f in run.findings["findings"] for rid in f["rule_ids"]}
     assert {"table-password", "url-credential", "label-password"} <= rule_ids
     stats = label_stats(run)
-    # 見出しの欄の「PW」だけ（ラベルの後ろに値が無い）
-    assert (stats["labels"], stats["taken"], stats["no_value"]) == (1, 0, 1)
-    assert stats["patterns"] == [{"pattern": "", "count": 1, "by_outcome": {"no_value": 1}}]
-    assert "| 1 | （後ろに文字なし） | 1 | 値が無かった 1 |" in run.report
+    # 見出しの欄の「PW」だけ。値は表の検出器が見るので、表のラベルの欄として数え、型には入れない
+    assert (stats["labels"], stats["taken"], stats["table_label"], stats["no_value"]) == (
+        1,
+        0,
+        1,
+        0,
+    )
+    assert stats["patterns"] == []
+    assert "- 表のラベルの欄（値は表の検出器が見る）: 1 件" in run.report
+    assert "値を採れなかった箇所はありません。" in run.report
 
 
 def test_no_label_hits(tmp_path, scan):
@@ -351,3 +357,58 @@ def test_run_at_sample_edge_split_by_value_is_masked_whole(tmp_path, scan):
         "stderr": run.stderr,
     }.items():
         assert not ((fragments(value) - ignore) & fragments(text)), name
+
+
+# ---------------------------------------------------------------------------
+# 表のラベルの欄（値は表の検出器が見るので、「値が無かった」と数えない）
+
+
+def test_label_only_cells_in_csv_are_table_labels(tmp_path, scan):
+    """項目と値を 2 列で縦に並べた CSV の `PW` の欄は、表のラベルの欄として数える。"""
+    values = [F.mixed(14) for _ in range(3)]
+    write_csv(tmp_path / "a.csv", [["項目", "値"], *[["PW", v] for v in values]])
+    run = scan("a.csv")
+    assert {tuple(f["rule_ids"]) for f in run.findings["findings"]} == {("table-password",)}
+    stats = label_stats(run)
+    assert (stats["labels"], stats["table_label"], stats["no_value"]) == (3, 3, 0)
+    assert stats["by_outcome"]["table_label"] == 3
+    assert stats["patterns"] == []
+
+
+def test_prose_cell_with_label_stays_no_value(tmp_path, scan):
+    """欄の全体がラベルの語でない欄（文の中のラベル）は、今までどおり「値が無かった」と数える。"""
+    write_csv(tmp_path / "a.csv", [["メモ"], ["パスワードを忘れた"]])
+    stats = label_stats(scan("a.csv"))
+    assert (stats["labels"], stats["table_label"], stats["no_value"]) == (1, 0, 1)
+    assert stats["patterns"] == [{"pattern": "を忘れた", "count": 1, "by_outcome": {"no_value": 1}}]
+
+
+def test_markdown_header_label_is_table_label(tmp_path, scan):
+    """Markdown の表の見出しの行のラベル（見出しの語を値にして捨てたもの）は、表のラベルの欄。"""
+    value = F.mixed(14)
+    write(tmp_path / "a.md", f"| PW | Password |\n|---|---|\n| PW | {value} |\n")
+    stats = label_stats(scan("a.md"))
+    assert (stats["labels"], stats["taken"], stats["table_label"], stats["no_value"]) == (
+        2,
+        1,
+        1,
+        0,
+    )
+    assert stats["patterns"] == []
+
+
+def test_markdown_table_in_csv_cell_header_is_table_label(tmp_path, scan):
+    """CSV の欄の中に貼られた Markdown の表でも、見出しの行のラベルは表のラベルの欄として数える。"""
+    write_csv(tmp_path / "a.csv", [["メモ"], ["| PW | Password |\n|---|---|"]])
+    stats = label_stats(scan("a.csv"))
+    assert (stats["labels"], stats["taken"], stats["table_label"]) == (1, 0, 1)
+
+
+def test_value_dropped_for_other_reasons_is_not_table_label(tmp_path, scan):
+    """表で切った値が短すぎて捨てたものは、表のラベルの欄にしない（見出しの語だけを数える）。"""
+    write(tmp_path / "a.md", "|項目|値|\n|---|---|\n|PW|abc|\n")
+    run = scan("a.md")
+    assert run.findings["findings"] == []
+    stats = label_stats(run)
+    # 表の処理で捨てた理由は、今までどおりラベルの検出の結果で数える
+    assert (stats["labels"], stats["taken"], stats["table_label"]) == (1, 1, 0)

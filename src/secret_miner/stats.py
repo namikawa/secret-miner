@@ -30,13 +30,16 @@ PATTERN_TOP = 20
 SAMPLE_MARGIN = 64
 
 TAKEN = "taken"
+# 表のラベルの欄（CSV の見出しの欄や、ラベルだけの欄。値は表の検出器が見る）
+TABLE_LABEL = "table_label"
 NO_VALUE = Reason.NO_VALUE.value
 # 結果の種類（findings.json のキーと、report.md に並べる順）
 DISCARD_REASONS: tuple[str, ...] = tuple(r.value for r in Reason if r is not Reason.NO_VALUE)
-OUTCOMES: tuple[str, ...] = (TAKEN, NO_VALUE, *DISCARD_REASONS)
+OUTCOMES: tuple[str, ...] = (TAKEN, TABLE_LABEL, NO_VALUE, *DISCARD_REASONS)
 
 OUTCOME_LABEL = {
     TAKEN: "値を採った",
+    TABLE_LABEL: "表のラベルの欄（値は表の検出器が見る）",
     NO_VALUE: "値が無かった",
     Reason.MENTION.value: "日本語で始まる言及",
     Reason.FOLLOWED.value: "単位の語・助詞が続く",
@@ -85,17 +88,24 @@ class LabelStats:
     def __len__(self) -> int:
         return len(self._samples)
 
-    def add(self, unit: Unit, results: list[LabelResult]) -> None:
-        """検査の単位のラベルの結果を足す（窓の前後だけを写して持つ）。"""
+    def add(
+        self, unit: Unit, results: list[LabelResult], table_labels: frozenset[int] = frozenset()
+    ) -> None:
+        """検査の単位のラベルの結果を足す（窓の前後だけを写して持つ）。
+
+        table_labels は、表のラベルの欄に当たる結果の番号（results の中の位置）。値は表の検出器が
+        見るので、「値が無かった」でなく TABLE_LABEL として数え、型には入れない。
+        """
         text = unit.text
         n = len(text)
-        for result in results:
+        for index, result in enumerate(results):
+            outcome = TABLE_LABEL if index in table_labels else _outcome(result)
             start = result.end
             end = min(n, start + PATTERN_WIDTH)
             lo = max(0, start - SAMPLE_MARGIN)
             hi = min(n, end + SAMPLE_MARGIN)
             self._samples.append(
-                _Sample(_outcome(result), text[lo:hi], start - lo, end - lo, lo > 0, hi < n)
+                _Sample(outcome, text[lo:hi], start - lo, end - lo, lo > 0, hi < n)
             )
 
     def extend(self, other: LabelStats) -> None:
@@ -104,13 +114,14 @@ class LabelStats:
     def summarize(self, masker: Masker) -> StatsSummary:
         """すべての検出が終わった後に、件数と型の上位を作る。
 
-        件数は、値を採った箇所を含めて数える。型は、値を採れなかった箇所だけから作る。
+        件数は、値を採った箇所と表のラベルの欄を含めて数える。型は、値を採れなかった箇所だけから
+        作る（表のラベルの欄は、値を表の検出器が見るので入れない）。
         """
         outcomes = dict.fromkeys(OUTCOMES, 0)
         by_pattern: dict[str, Counter[str]] = {}
         for sample in self._samples:
             outcomes[sample.outcome] += 1
-            if sample.outcome == TAKEN:
+            if sample.outcome in (TAKEN, TABLE_LABEL):
                 continue
             pattern = masker.window_pattern(
                 sample.text,

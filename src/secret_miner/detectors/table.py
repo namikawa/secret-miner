@@ -26,9 +26,16 @@ from ..extract import extract_value, skip_spaces, url_spans
 from ..normalize import word_key
 from ..rules import CONFIDENCE_RANK, Labels, Rule
 from ..sources import Row, Unit
-from ..values import MAX_VALUE, confidence, discard_reason, is_detect_like, is_weak_password
+from ..values import (
+    MAX_VALUE,
+    Reason,
+    confidence,
+    discard_reason,
+    is_detect_like,
+    is_weak_password,
+)
 from . import Hit
-from .label import CELL_LABEL_MAX, LabelInfo, Matcher, matcher_for
+from .label import CELL_LABEL_MAX, LabelInfo, LabelResult, Matcher, matcher_for
 
 _NO_PATTERN = re.compile("(?!)")
 
@@ -305,13 +312,21 @@ def detect_markdown(unit: Unit, labels: Labels) -> MarkdownTables:
     return result
 
 
-def drop_header_words(hits: list[Hit], tables: MarkdownTables, labels: Labels) -> list[Hit]:
+def drop_header_words(
+    hits: list[Hit],
+    tables: MarkdownTables,
+    labels: Labels,
+    header_drops: set[int] | None = None,
+) -> list[Hit]:
     """Markdown の表の中のラベルの検出を、表の決まりに合わせる。
 
     値を、その欄の区切り（`|`）で切る（`|PW|Password|` の `Password|` を `Password` にする）。切った
     値には除外をかけ直し、確度は元の確度と切った値の確度の低い方にする。そのうえで、ラベルの語と
     ID の語を値にした検出を除く（`| PW | Password |`、`| PW | Username |`）。ただし、データの行の
     既定値・弱いパスワードに見える値は残す（表の検出器と同じ）。
+
+    header_drops があれば、見出しの語を値にしたために除いた検出の id を足す（取りこぼしの集計で、
+    表のラベルの欄として数えるため）。
     """
     if not tables.rows:
         return hits
@@ -328,6 +343,8 @@ def drop_header_words(hits: list[Hit], tables: MarkdownTables, labels: Labels) -
         if not value:
             continue
         if is_header_word(value, matcher, labels) and (is_header or not is_weak_password(value)):
+            if header_drops is not None:
+                header_drops.add(id(hit))
             continue
         if end != hit.end:
             if value.isascii():
@@ -344,3 +361,42 @@ def drop_header_words(hits: list[Hit], tables: MarkdownTables, labels: Labels) -
             hit = Hit(hit.unit, hit.start, end, hit.rule, conf, list(hit.rule_ids))
         out.append(hit)
     return out
+
+
+def table_label_results(
+    unit: Unit,
+    results: list[LabelResult],
+    header_drops: set[int],
+    tables: MarkdownTables,
+    labels: Labels,
+) -> frozenset[int]:
+    """ラベルの検出の結果のうち、表のラベルの欄に当たるものの番号（取りこぼしの集計に使う）。
+
+    表のラベルの欄の値は表の検出器が見るので、集計では「値が無かった」と数えない。当たるのは、
+    CSV・TSV の欄の全体がラベルの語（見出しの欄、横の並びのラベルの欄）で値が無かったものと、
+    Markdown の表（テキストの中と CSV・TSV の欄の中）で、欄の残りがラベルの語だけで値が無かった
+    もの、見出しの語を値にしたために drop_header_words で捨てたもの（header_drops に id がある
+    もの）。それ以外の理由で捨てたものは、今までどおりに数える。
+    """
+    matcher = matcher_for(labels)
+    label_cell = unit.kind == "csv" and matcher.cell_label(unit.text, whole=True) is not None
+    out: set[int] = set()
+    for index, result in enumerate(results):
+        no_value = result.hit is None and result.reason is Reason.NO_VALUE
+        if no_value and label_cell:
+            out.add(index)
+            continue
+        if result.hit is not None:
+            if id(result.hit) in header_drops:
+                out.add(index)
+            continue
+        found = tables.cell_at(result.start)
+        if not no_value or found is None:
+            continue
+        cell_end, _ = found
+        # 長い残りは写さない（ラベルとして照らせる長さを超えるので、ラベルだけの欄ではない）
+        if cell_end - result.start > CELL_LABEL_MAX:
+            continue
+        if matcher.cell_label(unit.text[result.start : cell_end], whole=True) is not None:
+            out.add(index)
+    return frozenset(out)
