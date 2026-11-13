@@ -11,9 +11,25 @@ import base64
 import random
 from dataclasses import dataclass
 
+from secret_miner.rules import Rule, parse_example
+
 UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ"
 LOWER = "abcdefghijkmnpqrstuvwxyz"
 DIGITS = "23456789"
+
+# 試験用の値の型（known.toml の example）の文字の種類ごとに、順に繰り返す文字の集合と、
+# 間に挟む記号。記号は先頭と末尾に置かない（前後の文字との境界の条件を変えないため）
+_EXAMPLE_CYCLES: dict[str, tuple[tuple[str, ...], str]] = {
+    "alnum": ((UPPER, LOWER, DIGITS), ""),
+    "alpha": ((UPPER, LOWER), ""),
+    "upper": ((UPPER,), ""),
+    "lower": ((LOWER,), ""),
+    "digit": ((DIGITS,), ""),
+    "hex": (("abcdef", DIGITS), ""),
+    "base64": ((UPPER, LOWER, DIGITS), "+/"),
+    "base64url": ((UPPER, LOWER, DIGITS), "-_"),
+    "base32": ((UPPER, "234567"), ""),
+}
 
 
 @dataclass(frozen=True)
@@ -30,6 +46,30 @@ class FakeFactory:
 
     def mixed(self, n: int, classes: tuple[str, ...] = (UPPER, LOWER, DIGITS)) -> str:
         return "".join(self.rng.choice(classes[i % len(classes)]) for i in range(n))
+
+    def chars(self, kind: str, n: int) -> str:
+        """試験用の値の型の 1 つの部分（`{種類:長さ}`）を作る。"""
+        cycle, symbols = _EXAMPLE_CYCLES[kind]
+        out = []
+        for i in range(n):
+            if symbols and 0 < i < n - 1 and i % 7 == 3:
+                out.append(symbols[(i // 7) % len(symbols)])
+            else:
+                out.append(self.rng.choice(cycle[i % len(cycle)]))
+        return "".join(out)
+
+    def example(self, example: str) -> str:
+        """試験用の値の型から文字列を作る（例: `ghp_{alnum:36}`）。"""
+        return "".join(
+            part if isinstance(part, str) else self.chars(*part) for part in parse_example(example)
+        )
+
+    def for_rule(self, rule: Rule) -> Fake:
+        """規則の試験用の値の型から、文書に書く形と、検出される値を作る。"""
+        text = self.example(rule.example)
+        match = rule.pattern.search(text)
+        assert match is not None, rule.id
+        return Fake(rule.id, match.group(rule.group), text, rule.show_prefix)
 
     def undetected(self) -> str:
         """数字を含み、どの規則にも当たらない形の値。"""
@@ -98,7 +138,7 @@ class FakeFactory:
         return Fake("private-key", v, v, 10)
 
     def all_rules(self) -> list[Fake]:
-        """代表 12 種の値を 1 つずつ（GitHub は 2 形式）。"""
+        """PR 1 の代表 12 種の値を 1 つずつ（GitHub は 2 形式）。"""
         return [
             self.private_key(),
             self.aws(),

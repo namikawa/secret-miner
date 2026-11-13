@@ -18,3 +18,10 @@
 - 設定ファイル `secret-miner.toml`（`[scan]` と `[output]`）を追加した（上限の値は正の有限の数だけを受け付ける）
 - README、LICENSE（MIT）、第三者の表示を追加した
 - 設計書（`docs/design.md`）と、将来の候補の一覧（`docs/BACKLOG.md`）を追加した
+- 既知形式の規則を 40 種にそろえた。クラウド（AWS のシークレットアクセスキー、Azure Storage の `AccountKey=`、Azure AD のクライアントシークレット、Google の OAuth のクライアントシークレット・アクセストークン・リフレッシュトークン）、開発系（npm、PyPI、Docker Hub、Atlassian、Hugging Face）、業務・チャット（Slack のアプリのトークン、Notion、Figma、Shopify、Meta、SendGrid）、Webhook の URL（Discord、Google Chat、Microsoft Teams）、2 要素認証の秘密（`otpauth://`）、BitLocker の回復キー、コマンドの引数（`curl -u`、`mysql -p`、`sshpass -p`）、パスワードのハッシュ（bcrypt、argon2。確度「低」）の規則を追加した
+- 規則の項目に、出典（`source`）・出典の版（`source_version`）・試験用の値の型（`example`）と、公開例を除く正規表現の一覧（`ignore_values`）・値の形が決まっていない規則の印（`free_form`）を追加した
+- 規則の読み込み時に、Python で意味が変わる記法（POSIX の文字クラス、式の途中に置いた全体のフラグ、Go の正規表現だけの記法）を、規則の ID を示す誤りにする検査を追加した
+- AWS のアクセスキー ID と、前後 3 行以内の 40 文字のシークレットアクセスキーを組にして、両方を確度「高」にする処理を追加した。文書の例として公開されている値（`...EXAMPLE`、`...EXAMPLEKEY`）を除く処理を追加した
+- 認証ヘッダとコマンドの引数で、`$`・`<`・`{`・`%` で始まる値（変数の参照やひな形）を拾わない処理を追加した
+- 既知形式どうしで一方の値の区間がもう一方を含むとき、含む方の 1 件にまとめて根拠の規則の ID を足す処理を追加した
+- Betterleaks（MIT License）の規則を出典にした規則と、その第三者の表示を追加した

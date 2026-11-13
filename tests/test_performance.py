@@ -1,0 +1,189 @@
+"""所要時間の試験（12.2）。PR 2 の受け入れ基準 4 と、検出した値の数に対する書き出しの所要時間。
+
+すべての規則をかけて、改行の無い 100 万字の CSV の欄（英数字と記号が混ざり、規則の前置きの
+キーワードを含むもの）の所要時間が、10 万字のときの 10 倍程度に収まる（式によって急に遅く
+ならない）ことを確かめる。時間の揺れで不安定にならないよう、比の上限は 15 倍にし、何回か
+測った最短の時間で比べる。
+"""
+
+from __future__ import annotations
+
+import csv
+import random
+import time
+
+from fakes import FakeFactory
+
+from secret_miner import cli
+from secret_miner.detectors import known
+from secret_miner.filters import merge_hits
+from secret_miner.rules import load_known_rules
+from secret_miner.sources import Entry, FileRecord, ScanSettings, Unit, read_units
+
+RULES = load_known_rules()
+RATIO_LIMIT = 15
+
+_ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+_SYMBOLS = "!#$%&()*+,-./:;<=>?@[]^_{|}~ \"'"
+# 規則の正規表現の途中まで当たる書き方（前置きのキーワードの後ろで、式がしばらく進むもの）
+_NEAR_MISSES = [
+    "-----BEGIN RSA PRIVATE KEY-----",
+    "curl -u ",
+    "curl --user ",
+    "mysql -u root -p",
+    "sshpass -p ",
+    "otpauth://totp/x?",
+    "Authorization: Bearer ",
+    "eyJ",
+    "$2b$12$",
+    "$argon2id$v=19$m=1,t=1,p=1$",
+    "123456-234567-",
+    "AccountKey=",
+    "aws_secret_access_key=",
+    "https://hooks.slack.com/services/",
+    "https://discord.com/api/webhooks/",
+    "https://chat.googleapis.com/v1/spaces/",
+    "1//0",
+    "ya29.",
+]
+
+
+def build_text(n: int, seed: int = 20261113) -> str:
+    rng = random.Random(seed)
+    keywords = sorted({k for rule in RULES for k in rule.keywords})
+    out: list[str] = []
+    size = 0
+    while size < n:
+        r = rng.random()
+        if r < 0.15:
+            piece = rng.choice(keywords)
+            piece = piece.upper() if rng.random() < 0.5 else piece
+        elif r < 0.25:
+            piece = rng.choice(_NEAR_MISSES)
+        elif r < 0.27:
+            # AWS のアクセスキー ID の形（組の相手を探す処理も通す）
+            piece = (
+                "AK"
+                + "IA"
+                + "".join(rng.choice("ABCDEFGHJKLMNPQRSTUVWXYZ234567") for _ in range(16))
+            )
+        elif r < 0.7:
+            piece = "".join(rng.choice(_ALNUM) for _ in range(rng.randint(1, 80)))
+        else:
+            piece = "".join(rng.choice(_SYMBOLS) for _ in range(rng.randint(1, 4)))
+        out.append(piece)
+        size += len(piece)
+    return "".join(out)[:n]
+
+
+def csv_field(tmp_path, name: str, text: str) -> Unit:
+    path = tmp_path / name
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        csv.writer(f).writerow(["メモ", text])
+    entry = Entry(str(path), str(path), name, "csv")
+    units = [
+        u
+        for u in read_units(entry, ScanSettings(), FileRecord(path=str(path)))
+        if isinstance(u, Unit)
+    ]
+    (field,) = [u for u in units if u.column_index == 2]
+    assert field.text == text
+    return field
+
+
+def best_time(unit: Unit, repeat: int) -> tuple[float, int]:
+    best = float("inf")
+    count = 0
+    for _ in range(repeat):
+        started = time.perf_counter()
+        count = len(merge_hits(known.detect(unit, RULES)))
+        best = min(best, time.perf_counter() - started)
+    return best, count
+
+
+def test_million_chars_scale_linearly(tmp_path):
+    big = build_text(1_000_000)
+    small = big[:100_000]
+    assert "\n" not in big and "\r" not in big
+    # 試験の前提: すべての規則の前置きのキーワードが、10 万字の側にもある
+    lower = small.lower()
+    assert all(any(k in lower for k in rule.keywords) for rule in RULES)
+
+    small_unit = csv_field(tmp_path, "small.csv", small)
+    big_unit = csv_field(tmp_path, "big.csv", big)
+    small_time, small_hits = best_time(small_unit, 5)
+    big_time, big_hits = best_time(big_unit, 2)
+    assert small_hits > 0 and big_hits > small_hits
+    assert big_time <= small_time * RATIO_LIMIT, (small_time, big_time)
+
+
+# ---------------------------------------------------------------------------
+# 検出した値の数と、前後の文脈・伏せ字・書き出しの所要時間
+
+REPORT_RATIO_LIMIT = 30
+
+
+def _values_csv(path, n: int) -> None:
+    f = FakeFactory(n)
+    makers = [f.github, f.stripe, f.google, f.slack_token, f.gitlab, f.jwt]
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["ID", "メモ"])
+        for i in range(n):
+            fake = makers[i % len(makers)]()
+            writer.writerow([f"user{i}", f"設定のキーは{fake.text}です。隣は {f.undetected()}"])
+
+
+def _scan_time(tmp_path, n: int, repeat: int) -> float:
+    data = tmp_path / f"in{n}"
+    data.mkdir()
+    _values_csv(data / "values.csv", n)
+    best = float("inf")
+    for i in range(repeat):
+        started = time.perf_counter()
+        code = cli.main(["scan", str(data), "--out", str(tmp_path / f"out{n}-{i}")])
+        best = min(best, time.perf_counter() - started)
+        assert code == 1
+    return best
+
+
+def test_report_time_scales_with_number_of_values(tmp_path, monkeypatch, capsys):
+    """異なる値 5,000 個の CSV の検査から書き出しまでが、500 個のときの 10 倍程度に収まる。
+
+    値の数の 2 乗で遅くなる作り（出力する文字列ごとに、すべての値を探す）なら、100 倍近くになる。
+    比の上限は、時間の揺れを見込んで 30 倍にする。
+    """
+    monkeypatch.chdir(tmp_path)
+    small = _scan_time(tmp_path, 500, 3)
+    large = _scan_time(tmp_path, 5000, 1)
+    capsys.readouterr()
+    assert large <= small * REPORT_RATIO_LIMIT, (small, large)
+
+
+# ---------------------------------------------------------------------------
+# AWS のアクセスキー ID と組の相手が、改行の無い欄に交互に並ぶとき
+
+
+def build_aws_pairs(n: int, seed: int = 20261113) -> str:
+    f = FakeFactory(seed)
+    out: list[str] = []
+    size = 0
+    while size < n:
+        piece = "AK" + "IA" + f.chars("base32", 16) + " " + f.chars("alnum", 40) + " "
+        out.append(piece)
+        size += len(piece)
+    return "".join(out)[:n]
+
+
+def test_aws_pairs_on_one_line_scale_linearly(tmp_path):
+    big = build_aws_pairs(1_000_000)
+    small = big[:100_000]
+    assert "\n" not in big
+    small_unit = csv_field(tmp_path, "small.csv", small)
+    big_unit = csv_field(tmp_path, "big.csv", big)
+    # 試験の前提: ID と組の相手を、すべて「高」で拾う
+    hits = merge_hits(known.detect(small_unit, RULES))
+    assert len(hits) > 1000 and {h.confidence for h in hits} == {"high"}
+    small_time, _ = best_time(small_unit, 5)
+    big_time, _ = best_time(big_unit, 2)
+    assert big_time <= small_time * RATIO_LIMIT, (small_time, big_time)

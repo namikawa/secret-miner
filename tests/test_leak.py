@@ -2,7 +2,8 @@
 
 合成のデータにかけた後、すべての出力（report.md、findings.json を読み戻した文字列、
 標準出力、標準エラー）から、埋めた値の、見せてよい接頭辞を除く 4 文字以上の断片を探し、
-0 件であることを確かめる。4 文字の断片が無ければ、それより長い断片も無い。
+0 件であることを確かめる。4 文字の断片が無ければ、それより長い断片も無い。形式の決まった
+部分（`webhooks/` など、試験用の値の型の文字どおりの部分）の断片は、秘密ではないので除く。
 """
 
 from __future__ import annotations
@@ -10,9 +11,11 @@ from __future__ import annotations
 import csv
 import json
 
+import pytest
 from fakes import Fake, FakeFactory, fragments, fullwidth
 
 from secret_miner import cli
+from secret_miner.rules import load_known_rules, parse_example
 
 
 def json_strings(node) -> list[str]:
@@ -27,13 +30,34 @@ def secret_part(value: str, show_prefix: int) -> str:
     return value[show_prefix:]
 
 
-def assert_no_fragments(planted: list[tuple[str, int]], outputs: dict[str, str]) -> None:
+def format_fragments() -> set[str]:
+    """形式の決まった部分（試験用の値の型の、文字の種類の指定でない部分）の断片。
+
+    `webhooks/`、`&token=`、`_pat_` のような形式の決まった部分は秘密ではなく、規則の種類の名前や
+    ほかの値の見せてよい接頭辞として出力に現れうるので、探す断片から除く。
+    """
+    out: set[str] = set()
+    for rule in load_known_rules():
+        for part in parse_example(rule.example):
+            if isinstance(part, str):
+                out |= fragments(part)
+    out |= fragments("github" + "_pat_")
+    return out
+
+
+def assert_no_fragments(
+    planted: list[tuple[str, int]], outputs: dict[str, str], ignore: set[str] = frozenset()
+) -> None:
     leaks = []
     for value, prefix in planted:
         part = secret_part(value, prefix)
         assert len(part) >= 4
-        # 見せてよい接頭辞にも含まれる断片（秘密鍵の「-----」など）は除く
-        targets = {frag for frag in fragments(part) if frag not in value[:prefix]}
+        # 見せてよい接頭辞にも含まれる断片（秘密鍵の「-----」など）と、
+        # 形式の決まった部分の断片は除く
+        targets = {
+            frag for frag in fragments(part) if frag not in value[:prefix] and frag not in ignore
+        }
+        assert targets
         for name, text in outputs.items():
             found = targets & fragments(text)
             if found:
@@ -57,7 +81,8 @@ def build_dataset(root, f: FakeFactory) -> list[tuple[str, int]]:
     data = root / "data"
     data.mkdir()
 
-    # テキスト: 代表 12 種を、前後が日本語・全角・JSON の文字列の中に置き、隣に検出されない値を置く
+    # テキスト: PR 1 の代表 12 種を、前後が日本語・全角・JSON の文字列の中に置き、
+    # 隣に検出されない値を置く
     lines = []
     for fake in f.all_rules():
         plant(fake)
@@ -81,6 +106,20 @@ def build_dataset(root, f: FakeFactory) -> list[tuple[str, int]]:
         )
     )
     (data / "notes.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # すべての規則の値（試験用の値の型から作る）を、テキストと CSV の欄に置く
+    rule_lines = []
+    rule_rows = []
+    for rule in load_known_rules():
+        in_text, in_csv = plant(f.for_rule(rule)), plant(f.for_rule(rule))
+        rule_lines.append(f"{rule.name}は{in_text.text}です。隣の値 {hidden()}")
+        rule_lines.append("")
+        rule_rows.append([rule.id, f"設定：{in_csv.text}", hidden()])
+    (data / "rules.md").write_text("\n".join(rule_lines) + "\n", encoding="utf-8")
+    with open(data / "rules.csv", "w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["規則", "メモ", "ID"])
+        writer.writerows(rule_rows)
 
     # 見出しの無い CSV: 1 行目に検出されない値と検出される値
     stripe, google = plant(f.stripe()), plant(f.google())
@@ -144,7 +183,7 @@ def test_no_fragments_in_any_output(tmp_path, capsys, monkeypatch):
     assert statuses == ["excluded", "partial", "partial", "unscanned"]
     assert doc["warnings"]
     assert "警告: " in captured.err
-    assert doc["summary"]["findings"] >= 20
+    assert doc["summary"]["findings"] >= 20 + 2 * len(load_known_rules())
 
     outputs = {
         "report.md": report,
@@ -153,7 +192,7 @@ def test_no_fragments_in_any_output(tmp_path, capsys, monkeypatch):
         "stdout": captured.out,
         "stderr": captured.err,
     }
-    assert_no_fragments(planted, outputs)
+    assert_no_fragments(planted, outputs, format_fragments())
 
 
 def test_no_fragments_in_error_paths(tmp_path, capsys, monkeypatch):
@@ -185,3 +224,57 @@ def test_no_fragments_in_error_paths(tmp_path, capsys, monkeypatch):
         [(token.value, token.show_prefix), (other, 0)],
         {"stdout": captured.out, "stderr": captured.err},
     )
+
+
+@pytest.mark.parametrize("where", ["file", "dir"])
+def test_contained_value_elsewhere_is_masked(tmp_path, capsys, monkeypatch, where):
+    """他の検出に含まれて 1 件にまとめた値（URL の中の API キー）も、別の場所では伏せる。
+
+    API キーをファイル名かディレクトリ名に入れる。名前の中では直前が `_` なので、API キーは
+    単独では検出されない。本文の Google Chat の Webhook の URL の中で検出した値として伏せる。
+    """
+    monkeypatch.chdir(tmp_path)
+    f = FakeFactory(seed=17)
+    key = f.google().value
+    url = (
+        "https://chat."
+        + "googleapis.com/v1/spaces/"
+        + f.chars("base64url", 11)
+        + "/messages?key="
+        + key
+        + "&token="
+        + f.chars("base64url", 43)
+    )
+    body = f"通知先: {url}\n"
+    if where == "file":
+        (tmp_path / f"backup_{key}.txt").write_text(body, encoding="utf-8")
+    else:
+        (tmp_path / f"backup_{key}").mkdir()
+        (tmp_path / f"backup_{key}" / "a.txt").write_text(body, encoding="utf-8")
+
+    code = cli.main(["scan", ".", "--out", "out"])
+    captured = capsys.readouterr()
+    assert code == 1
+
+    (run_dir,) = list((tmp_path / "out").iterdir())
+    report = (run_dir / "report.md").read_text(encoding="utf-8")
+    raw_json = (run_dir / "findings.json").read_text(encoding="utf-8")
+    doc = json.loads(raw_json)
+
+    # 試験の前提: URL の 1 件にまとまり、根拠に API キーの規則が載る
+    (finding,) = doc["findings"]
+    assert finding["rule_ids"] == ["google-chat-webhook-url", "google-api-key"]
+    # パスの中の API キーは、見せてよい接頭辞と長さの伏せ字になる
+    (location,) = finding["locations"]
+    assert f"backup_{key[:4]}…（{len(key)} 文字）" in location["path"]
+
+    outputs = {
+        "report.md": report,
+        "findings.json": "\0".join(json_strings(doc)),
+        "findings.json(raw)": raw_json,
+        "stdout": captured.out,
+        "stderr": captured.err,
+    }
+    for name, text in outputs.items():
+        assert key not in text, name
+    assert_no_fragments([(key, 4), (url, 27)], outputs, format_fragments())

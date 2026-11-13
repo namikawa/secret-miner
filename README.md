@@ -58,20 +58,69 @@ secret-miner scan export/chat-1.csv export/chat-2.csv docs/
 
 検出する既知形式（規則は `src/secret_miner/data/known.toml`）:
 
-| 規則の ID | 内容 | 確度 |
-|---|---|---|
-| `private-key` | 秘密鍵（PEM）。JSON の中で改行が `\n` になったものを含む | 高 |
-| `aws-access-key-id` | AWS のアクセスキー ID（`AKIA`・`ASIA`） | 中 |
-| `github-token` | GitHub のトークン（`ghp_`・`gho_`・`ghu_`・`ghs_`・`ghr_`・`github_pat_`） | 高 |
-| `gitlab-pat` | GitLab のアクセストークン（`glpat-`） | 高 |
-| `slack-token` | Slack のトークン（`xox` で始まるもの） | 高 |
-| `slack-webhook-url` | Slack の Webhook の URL | 高 |
-| `google-api-key` | Google の API キー（`AIza`） | 高 |
-| `openai-api-key` | OpenAI の API キー | 高 |
-| `anthropic-api-key` | Anthropic の API キー（`sk-ant-`） | 高 |
-| `stripe-key` | Stripe のキー（`sk_live_`・`rk_live_` など） | 高 |
-| `jwt` | JWT | 中 |
-| `authorization-header` | `Authorization: Bearer ...`・`Authorization: Basic ...` | 高 |
+| 規則の ID | 内容 | 出典 | 確度 |
+|---|---|---|---|
+| `private-key` | 秘密鍵（PEM）。JSON の中で改行が `\n` になったものを含む | gitleaks | 高 |
+| `aws-access-key-id` | AWS のアクセスキー ID（`AKIA`・`ASIA`）。単独なら「中」、組（下記）なら「高」 | gitleaks | 中 |
+| `aws-secret-access-key` | AWS のシークレットアクセスキー（`aws_secret_access_key = …`・`"SecretAccessKey": "…"` の形と、アクセスキー ID の組の相手） | Betterleaks | 高 |
+| `azure-storage-account-key` | Azure Storage の接続文字列の `AccountKey=` | Betterleaks | 高 |
+| `azure-ad-client-secret` | Azure AD のクライアントシークレット | gitleaks | 高 |
+| `google-api-key` | Google の API キー（`AIza`） | gitleaks | 高 |
+| `google-oauth-client-secret` | Google の OAuth クライアントシークレット（`GOCSPX-`） | 独自 | 高 |
+| `google-oauth-access-token` | Google の OAuth アクセストークン（`ya29.`） | 独自 | 高 |
+| `google-oauth-refresh-token` | Google の OAuth リフレッシュトークン（`1//0`） | 独自 | 高 |
+| `github-token` | GitHub のトークン（`ghp_`・`gho_`・`ghu_`・`ghs_`・`ghr_`・`github_pat_`） | gitleaks | 高 |
+| `gitlab-pat` | GitLab のアクセストークン（`glpat-`） | gitleaks | 高 |
+| `npm-access-token` | npm のアクセストークン（`npm_`） | gitleaks | 高 |
+| `pypi-upload-token` | PyPI のアップロードトークン（`pypi-`） | gitleaks | 高 |
+| `dockerhub-pat` | Docker Hub のアクセストークン（`dckr_pat_`） | Betterleaks | 高 |
+| `atlassian-api-token` | Atlassian の API トークン（`ATATT3`） | gitleaks | 高 |
+| `huggingface-access-token` | Hugging Face のアクセストークン（`hf_`） | gitleaks | 高 |
+| `slack-token` | Slack のトークン（`xox` で始まるもの） | gitleaks | 高 |
+| `slack-app-token` | Slack のアプリのトークン（`xapp-`） | gitleaks | 高 |
+| `notion-api-token` | Notion の API トークン（`ntn_`） | gitleaks | 高 |
+| `notion-integration-secret` | Notion の内部連携のトークン（以前の形式。`secret_`） | 独自 | 高 |
+| `figma-pat` | Figma のアクセストークン（`figd_`） | Betterleaks | 高 |
+| `shopify-token` | Shopify のトークン（`shpat_`・`shpca_`・`shppa_`・`shpss_`） | gitleaks | 高 |
+| `meta-access-token` | Meta のアクセストークン（`EAA`） | gitleaks | 高 |
+| `stripe-key` | Stripe のキー（`sk_live_`・`rk_live_` など） | gitleaks | 高 |
+| `sendgrid-api-key` | SendGrid の API キー（`SG.`） | gitleaks | 高 |
+| `openai-api-key` | OpenAI の API キー | gitleaks | 高 |
+| `anthropic-api-key` | Anthropic の API キー（`sk-ant-`） | gitleaks | 高 |
+| `slack-webhook-url` | Slack の Webhook の URL | gitleaks | 高 |
+| `discord-webhook-url` | Discord の Webhook の URL | 独自 | 高 |
+| `google-chat-webhook-url` | Google Chat の Webhook の URL | 独自 | 高 |
+| `teams-webhook-url` | Microsoft Teams の Webhook の URL（`webhook.office.com`） | gitleaks | 高 |
+| `authorization-header` | `Authorization: Bearer ...`・`Authorization: Basic ...` | gitleaks | 高 |
+| `jwt` | JWT | gitleaks | 中 |
+| `otpauth-secret` | 2 要素認証の秘密（`otpauth://...?secret=` の値） | 独自 | 高 |
+| `bitlocker-recovery-key` | BitLocker の回復キー（6 桁の数字が 8 組） | 独自 | 高 |
+| `curl-user` | `curl -u <ID>:<値>`・`curl --user <ID>:<値>` の値 | gitleaks | 高 |
+| `mysql-password` | `mysql -p<値>`・`mysql --password=<値>` の値（`mysqldump` などを含む） | 独自 | 高 |
+| `sshpass-password` | `sshpass -p <値>` の値 | 独自 | 高 |
+| `bcrypt-hash` | パスワードのハッシュ（bcrypt。`$2a$`・`$2b$`・`$2y$`） | 独自 | 低 |
+| `argon2-hash` | パスワードのハッシュ（argon2。`$argon2`） | 独自 | 低 |
+
+出典の「gitleaks」は gitleaks v8.30.1、「Betterleaks」は Betterleaks v1.10.1 の規則を元にしたもの、「独自」はこのツールの規則。規則ごとの出典の規則名と、出典から書き換えたところは、`known.toml` の各規則の `source` とコメントにある。
+
+既知形式の扱い:
+
+- AWS のアクセスキー ID は、単独では秘密ではないので「中」にする。同じ検査の単位（テキストのファイル全体か、CSV の 1 つの欄）の中で、同じ行か前後 3 行に、40 文字の英数字と `/`・`+` の並び（前後が英数字・`/`・`+` でなく、英大文字と英小文字の両方を含むもの。git のコミットの SHA のような小文字の 16 進数だけの並びは含まない）があれば、それをシークレットアクセスキーとして拾い、組として両方を「高」にする。4 行以上離れていれば組にしない。アクセスキー ID の無いところの 40 文字の並びは拾わない
+- 文書の例として公開されている値（AWS のアクセスキー ID の `...EXAMPLE`、シークレットアクセスキーの `...EXAMPLEKEY` を含むもの）は拾わず、組の相手にもしない
+- 認証ヘッダとコマンドの引数（`curl-user`・`mysql-password`・`sshpass-password`）は、値が `$`・`<`・`{`・`%` で始まるもの（`$PASSWORD`、`<password>`、`{token}`、`%PASS%` のような変数の参照やひな形）を拾わない
+- 同じ位置を複数の規則が拾ったときは、1 件にまとめて確度の高い方を採り、根拠の規則の ID をすべて残す
+- 一方の値の区間がもう一方の値の区間を含むとき（Google Chat の Webhook の URL の中の API キーなど）は、含む方（長い方）の 1 件にまとめ、含まれる方の規則の ID を根拠に足す。確度は高い方を採る。区間が一部だけ重なるときは、両方を残す
+
+### 規則ファイルの項目
+
+`known.toml` の各規則は、次の項目を持つ。項目が足りないか、知らない項目があると、規則ファイルの誤り（終了コード 2）になる。
+
+- 必ず持つもの: `id`（規則の ID）、`name`（表示名）、`kind`（種類）、`confidence`（確度。`high`・`medium`・`low`）、`keywords`（前置きのキーワード。英小文字。どれも検査の単位に無ければ正規表現を実行しない）、`regex`（正規表現）、`group`（値にあたるグループの番号。0 は一致の全体）、`show_prefix`（レポートで見せてよい接頭辞の長さ）、`source`（出典。`gitleaks:<規則名>`、`betterleaks:<規則名>`、このツール独自の規則は `secret-miner`）、`source_version`（出典の版。独自の規則は `-`）、`example`（試験用の値の型）
+- 必要に応じて持つもの: `ignore_values`（値が一致したら捨てる正規表現の一覧。公開例の除外に使う）、`free_form`（`true` なら、値の形が決まっていない規則。認証ヘッダとコマンドの引数に付けている）
+
+`example` の書き方: `{種類:長さ}` が、その種類の文字を長さの数だけ並べた部分になり、それ以外の文字はそのまま使う（例: `ghp_{alnum:36}`、`curl -u {lower:6}:{alnum:16}`）。種類は `alnum`（英数字）、`alpha`（英字）、`upper`（英大文字）、`lower`（英小文字）、`digit`（数字）、`hex`（16 進数の英小文字と数字）、`base64`、`base64url`、`base32`。型から作った文字列は、規則の正規表現に当たる書き方にする。試験は、この型から実行時に値を作って、前後が日本語・全角・JSON の文字列の中・CSV の欄の中で検出できることを確かめる。型にはトークンそのものを書かない（接頭辞だけを書く）。
+
+正規表現は、Python の `re` に `re.ASCII` を付けて使う（単語の境界と `\w` を ASCII の文字だけで判定する）。量指定子には上限を付ける。Python で意味が変わる記法と、Go の正規表現だけの記法（POSIX の文字クラス `[[:alpha:]]`、式の途中に置いた全体のフラグ `a(?i)b`、`\z`、`\Q…\E`、`\p{…}`、`\x{…}`、`(?U)`、`x{,n}` など）は、読み込みのときに、規則の ID を示す誤りになる（式の中身は出さない）。
 
 ## 出力
 
@@ -173,6 +222,8 @@ fail_on = "medium"                       # "high" / "medium" / "low"
 
 「検出なし」は、認証情報が無いことの証明ではない。決まった手がかりの無い書き方は拾えず、伏せ字も、検出しなかった値を伏せきれないことがある。詳しくは、設計書の「この検査の限界」（[docs/design.md](docs/design.md) の 16 章）を見る。同じ内容を、毎回レポートの最後にも書く。
 
+値の見つかったテキストのファイルは、レポートを作り終えるまで全体をメモリに持つ。大きなファイルが多いと、メモリを多く使う。
+
 検査にかけるデータの写しと、レポートは、どちらも機微な情報になる。読める人を絞り、古いレポートは保管期間を決めて消す。
 
 ## 開発
@@ -188,4 +239,4 @@ uv run ruff format --check
 
 ## ライセンス
 
-MIT License（[LICENSE](LICENSE)）。既知形式の規則の一部は gitleaks（MIT License）の規則を出典にしている。第三者の表示は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) にある。
+MIT License（[LICENSE](LICENSE)）。既知形式の規則の一部は gitleaks と Betterleaks（いずれも MIT License）の規則を出典にしている。第三者の表示は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) にある。

@@ -14,6 +14,7 @@ import bisect
 import re
 import string
 import unicodedata
+from collections.abc import Iterable
 
 from .detectors import Hit
 from .normalize import alnum_to_halfwidth, is_fullwidth_alnum, to_halfwidth, word_key
@@ -76,19 +77,75 @@ def _merge(intervals: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:
     return merged
 
 
+# 索引のかぎ（値の末尾の文字数）と、索引に入れる値の長さの上限。上限を超える値は 1 つずつ探す
+# （索引で探す範囲が、索引に入れた値の最大の長さだけ前後に広がるため）
+_KEY_LEN = 3
+_INDEX_MAX_LEN = 512
+
+
+def _collect(
+    region: str,
+    offset: int,
+    value: str,
+    prefix: int,
+    lo: int,
+    hi: int,
+    found: list[tuple[int, int, int]],
+) -> None:
+    """region の中の value のすべての出現のうち、[lo, hi) と重なるものを found に足す。"""
+    i = region.find(value)
+    while i != -1:
+        start = offset + i
+        end = start + len(value)
+        if end > lo and start < hi:
+            found.append((start, end, prefix))
+        i = region.find(value, i + 1)
+
+
 class Masker:
     """今回検出した値を持ち、出力する文字列を伏せる。"""
 
-    def __init__(self, hits: list[Hit], label_words: frozenset[str]) -> None:
+    def __init__(
+        self,
+        hits: list[Hit],
+        label_words: frozenset[str],
+        extra_hits: Iterable[Hit] = (),
+    ) -> None:
+        """hits は表示に使う検出（重なりをまとめた後のもの）。
+
+        extra_hits は、伏せる値の一覧にだけ足す検出（重なりをまとめる前のもの）。他の検出に
+        含まれてまとめられた値も、別の場所に出たときに伏せるために使う。hits に同じ値があれば、
+        その値の見せる接頭辞は hits の規則のものにし、前後の文脈で区間ごとに付ける伏せ字も
+        hits だけから作る。
+        """
         prefixes: dict[str, int] = {}
         for hit in hits:
             norm = to_halfwidth(hit.value)
             prefixes[norm] = max(prefixes.get(norm, 0), hit.rule.show_prefix)
+        extra_prefixes: dict[str, int] = {}
+        longest_prefix = max((h.rule.show_prefix for h in hits), default=0)
+        for hit in extra_hits:
+            norm = to_halfwidth(hit.value)
+            if norm not in prefixes:
+                extra_prefixes[norm] = max(extra_prefixes.get(norm, 0), hit.rule.show_prefix)
+            longest_prefix = max(longest_prefix, hit.rule.show_prefix)
+        prefixes.update(extra_prefixes)
         # 長い値から探す（短い値が長い値の一部であることがあるため）
         self._values = sorted(prefixes.items(), key=lambda kv: (-len(kv[0]), kv[0]))
-        self._max_len = max((len(v) for v in prefixes), default=0)
+        # 値を末尾の 3 文字で引ける索引にする。文字列ごとに、そこに現れる 3 文字の組に当たる値だけを
+        # 確かめるため（値の数が多くても、文字列ごとにすべての値を探さずに済む）。
+        # 末尾で引くのは、トークンの先頭（`ghp_` など）は多くの値で同じだが、末尾はばらつくため。
+        # 3 文字未満の値と、索引に入れるには長い値は、これまでどおり 1 つずつ探す
+        self._index: dict[str, list[tuple[str, int]]] = {}
+        self._direct: list[tuple[str, int]] = []
+        for value, prefix in self._values:
+            if _KEY_LEN <= len(value) <= _INDEX_MAX_LEN:
+                self._index.setdefault(value[-_KEY_LEN:], []).append((value, prefix))
+            else:
+                self._direct.append((value, prefix))
+        self._index_len = max((len(v) for vs in self._index.values() for v, _ in vs), default=0)
+        self._direct_len = max((len(v) for v, _ in self._direct), default=0)
         # 見せる接頭辞に含まれうる短い値（接頭辞を見せてよいかの確認に使う）
-        longest_prefix = max((h.rule.show_prefix for h in hits), default=0)
         self._short_values = [v for v in prefixes if len(v) <= longest_prefix]
         self._label_words = label_words
         # 単位ごとの候補（開始の位置の順）。文脈を作るときに、窓にかかる候補だけを探すため
@@ -112,20 +169,22 @@ class Masker:
 
     def _occurrences(self, norm: str, lo: int, hi: int) -> list[tuple[int, int, int]]:
         """norm[lo:hi] と重なる、検出した値の出現（開始、終了、接頭辞の長さ）を返す。"""
-        found = []
-        a = max(0, lo - self._max_len)
-        b = min(len(norm), hi + self._max_len)
-        region = norm[a:b]
-        for value, prefix in self._values:
-            if value not in region:
-                continue
-            i = region.find(value)
-            while i != -1:
-                start = a + i
-                end = start + len(value)
-                if end > lo and start < hi:
-                    found.append((start, end, prefix))
-                i = region.find(value, i + 1)
+        found: list[tuple[int, int, int]] = []
+        n = len(norm)
+        if self._index:
+            # 重なる出現は、この範囲の中にすべて収まる（値の長さは _index_len 以下）
+            a = max(0, lo - self._index_len)
+            region = norm[a : min(n, hi + self._index_len)]
+            grams = {region[i : i + _KEY_LEN] for i in range(len(region) - _KEY_LEN + 1)}
+            for key in grams & self._index.keys():
+                for value, prefix in self._index[key]:
+                    _collect(region, a, value, prefix, lo, hi, found)
+        if self._direct:
+            a = max(0, lo - self._direct_len)
+            region = norm[a : min(n, hi + self._direct_len)]
+            for value, prefix in self._direct:
+                if value in region:
+                    _collect(region, a, value, prefix, lo, hi, found)
         return found
 
     def mask_text(self, text: str) -> str:

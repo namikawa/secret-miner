@@ -12,7 +12,8 @@ from ..sources import Unit
 class Hit:
     """候補。start と end は検査の単位の中の位置（元の文字列と写しで同じ）。
 
-    rule は表示に使う規則（まとめたときは確度の最も高いもの）、rule_ids は根拠のすべて。
+    rule は表示に使う規則（同じ位置をまとめたときは確度の最も高いもの、含む区間にまとめたときは
+    含む方の規則）、rule_ids は根拠のすべて。
     """
 
     unit: Unit
