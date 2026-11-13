@@ -1,10 +1,13 @@
 # 語の一覧
 #
-# このバージョンでは、次の 2 つにだけ使う。
+# 次の 3 つに使う。
+#   - ラベルと値の検出: password と secret の語の後ろの値を拾う（ID/PW の形の ID には id の語を使う）
 #   - 伏せ字の例外: 前後の文脈で、ASCII の並びがこれらの語（前後の記号を除く）なら伏せない
 #   - CSV・TSV の見出しの行の判定: 欄がこれらの語（password・secret・id）と一致するかを見る
 #
 # 照らすときは、全角の英数字を半角に、英字を小文字にし、空白を除き、長音の異体を「ー」にそろえる。
+# ラベルと値の検出では、さらに半角カナの形、字の間の空白（`Ｐ　Ｗ`）、`_`・`-`・空白でつないだ
+# 語の書き分け（`api_key`・`api-key`・`API key`）も同じ語として照らす。
 
 [password]
 # パスワード系のラベルの語
@@ -21,6 +24,7 @@ words = [
 words = [
     "シークレット", "secret", "client secret", "client_secret", "API キー", "api_key",
     "apikey", "api-key", "アクセスキー", "access_key", "シークレットキー", "secret_key",
+    "シークレットアクセスキー", "Secret access key", "secret_access_key",
     "アクセストークン", "access_token", "リフレッシュトークン", "refresh_token",
     "トークン", "token", "認証キー", "暗号化キー", "秘密鍵", "private_key",
     "接続文字列", "認証情報", "資格情報", "credentials", "チャネルシークレット",
