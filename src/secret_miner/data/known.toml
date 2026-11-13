@@ -1,24 +1,47 @@
 # 既知形式の規則
 #
-# 各規則の項目:
-#   id           規則の ID（英小文字・数字・ハイフン）
-#   name         表示名
-#   kind         種類
-#   confidence   確度（"high" / "medium" / "low"）
-#   keywords     前置きのキーワード（英小文字）。どれも検査の単位に無ければ正規表現を実行しない
-#   regex        正規表現。re.ASCII で使う。量指定子には上限を付ける
-#   group        値にあたるグループの番号（0 は一致の全体）
-#   show_prefix  レポートで見せてよい接頭辞の長さ
+# 各規則の項目（必ず持つもの）:
+#   id              規則の ID（英小文字・数字・ハイフン）
+#   name            表示名
+#   kind            種類
+#   confidence      確度（"high" / "medium" / "low"）
+#   keywords        前置きのキーワード（英小文字）。どれも検査の単位に無ければ正規表現を実行しない
+#   regex           正規表現。re.ASCII で使う。量指定子には上限を付ける
+#   group           値にあたるグループの番号（0 は一致の全体）
+#   show_prefix     レポートで見せてよい接頭辞の長さ
+#   source          出典（"gitleaks:<規則名>"、"betterleaks:<規則名>"。このツール独自の規則は "secret-miner"）
+#   source_version  出典の版（独自の規則は "-"）
+#   example         試験用の値の型。`{種類:長さ}` がその種類の文字を長さの数だけ並べた部分になり、
+#                   それ以外の文字はそのまま使う。種類は alnum（英数字）、alpha（英字）、
+#                   upper（英大文字）、lower（英小文字）、digit（数字）、hex（16 進数の英小文字と数字）、
+#                   base64、base64url、base32。型から作った文字列は、規則の正規表現に当たる書き方
+#                   （認証ヘッダやコマンドなら、値を含む書き方の全体）にする。試験はこの型から
+#                   実行時に値を作る。型にはトークンそのものを書かない（接頭辞だけを書く）
 #
-# 正規表現の多くは gitleaks の規則（https://github.com/gitleaks/gitleaks 、
-# MIT ライセンス、Copyright (c) 2019 Zachary Rice）を出典にしている。各規則の
-# 「出典」に元の規則名を書く。ライセンスの全文は THIRD_PARTY_NOTICES.md にある。
-# 出典の規則から次の点を書き換えた。
+# 必要に応じて持つ項目:
+#   ignore_values   値（group の部分）が一致したら捨てる正規表現の一覧。文書の例として公開されている
+#                   値（AWS の `...EXAMPLE` など）を除くために使う
+#   free_form       true なら、値の形が決まっていない規則（認証ヘッダ、コマンドの引数）。
+#                   変数の参照やひな形（`$`・`<`・`{`・`%` で始まる値）は、正規表現の段で外している
+#
+# Python で意味が変わる記法（POSIX の文字クラス、式の途中に置いた全体のフラグ、Go だけの記法）は、
+# 読み込みのときに誤りになる。
+#
+# 出典の規則は、gitleaks（https://github.com/gitleaks/gitleaks 、MIT ライセンス、
+# Copyright (c) 2019 Zachary Rice）の v8.30.1 の config/gitleaks.toml と、Betterleaks
+# （https://github.com/betterleaks/betterleaks 、MIT ライセンス、Copyright (c) 2026 Zachary Rice）の
+# v1.10.1 の config/betterleaks.toml。ライセンスの全文は THIRD_PARTY_NOTICES.md にある。
+# 出典の規則から、どの規則でも次の点を書き換えた。規則ごとの書き換えは、各規則のコメントに書く。
 #   - 値の直後の条件（空白・引用符・行末など）は、「直後が ASCII の英数字でない」に置き換えた
+#     （値の文字に `_`・`-` などを含む固定の長さの規則は、それらの文字も直後に来ないことにした）
 #   - 上限の無い量指定子に上限を付けた
+#   - 式の途中の (?i) は、文字クラスを大文字・小文字の両方に広げる形に書き換えた
+
+# ---------------------------------------------------------------------------
+# 秘密鍵
 
 [[rules]]
-# 出典: gitleaks の private-key
+# 出典の規則から、PRIVATE KEY と KEY の間の長さに上限を付けた
 # JSON の文字列の中で改行が \n の 2 文字になったものも、同じ式で拾う
 id = "private-key"
 name = "秘密鍵（PEM）"
@@ -28,10 +51,17 @@ keywords = ["-----begin"]
 regex = '''(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\s\S]{64,16384}?KEY(?: BLOCK)?-----'''
 group = 0
 show_prefix = 10
+source = "gitleaks:private-key"
+source_version = "v8.30.1"
+example = "-----BEGIN RSA PRIVATE KEY-----\n{base64:400}\n-----END RSA PRIVATE KEY-----"
+
+# ---------------------------------------------------------------------------
+# クラウドのキー
 
 [[rules]]
-# 出典: gitleaks の aws-access-token（接頭辞は AKIA と ASIA に絞った）
-# アクセスキー ID は単独では秘密ではないので、確度は「中」
+# 接頭辞は AKIA と ASIA に絞った。出典の除外（.+EXAMPLE$）を ignore_values に移した
+# アクセスキー ID は単独では秘密ではないので、確度は「中」。同じ単位の前後 3 行以内に
+# シークレットアクセスキーらしい 40 文字の並びがあれば、組として両方を「高」にする（detectors/known.py）
 id = "aws-access-key-id"
 name = "AWS のアクセスキー ID"
 kind = "クラウドのキー"
@@ -40,56 +70,56 @@ keywords = ["akia", "asia"]
 regex = '''\b(?:AKIA|ASIA)[A-Z2-7]{16}(?![A-Za-z0-9])'''
 group = 0
 show_prefix = 4
+source = "gitleaks:aws-access-token"
+source_version = "v8.30.1"
+example = "AKIA{base32:16}"
+ignore_values = ['''EXAMPLE$''']
 
 [[rules]]
-# 出典: gitleaks の github-pat、github-oauth、github-app-token、
-# github-refresh-token、github-fine-grained-pat
-id = "github-token"
-name = "GitHub のトークン"
-kind = "開発系サービス"
+# ラベルの語を AWS のシークレットアクセスキーの名前（aws_secret_access_key、SecretAccessKey など）に絞った
+# AWS の文書の例（...EXAMPLEKEY）は ignore_values で除く
+id = "aws-secret-access-key"
+name = "AWS のシークレットアクセスキー"
+kind = "クラウドのキー"
 confidence = "high"
-keywords = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"]
-regex = '''\b(?:(?:ghp|gho|ghu|ghs|ghr)_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{82})(?![A-Za-z0-9])'''
-group = 0
-show_prefix = 4
+keywords = ["secret_access_key", "secretaccesskey"]
+regex = '''(?i:\b(?:aws_?)?secret_?access_?key)["']?[ \t]{0,10}[:=]{1,2}[ \t]{0,10}["']?([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])'''
+group = 1
+show_prefix = 0
+source = "betterleaks:aws-secret-access-key"
+source_version = "v1.10.1"
+example = "aws_secret_access_key = {base64:40}"
+ignore_values = ['''EXAMPLEKEY''']
 
 [[rules]]
-# 出典: gitleaks の gitlab-pat（長さの上限を広げた）
-id = "gitlab-pat"
-name = "GitLab のアクセストークン"
-kind = "開発系サービス"
+# ラベルを接続文字列の AccountKey= に絞った
+id = "azure-storage-account-key"
+name = "Azure Storage のアカウントキー"
+kind = "クラウドのキー"
 confidence = "high"
-keywords = ["glpat-"]
-regex = '''\bglpat-[0-9A-Za-z_-]{20,300}(?![A-Za-z0-9])'''
-group = 0
-show_prefix = 6
+keywords = ["accountkey="]
+regex = '''(?i:\bAccountKey)=([A-Za-z0-9+/]{86}==)(?![A-Za-z0-9+/=])'''
+group = 1
+show_prefix = 0
+source = "betterleaks:azure-storage-account-key"
+source_version = "v1.10.1"
+example = "AccountName={lower:12};AccountKey={base64:86}=="
 
 [[rules]]
-# 出典: gitleaks の slack-bot-token、slack-user-token、slack-legacy-token、
-# slack-legacy-workspace-token、slack-config-access-token、slack-config-refresh-token
-# （xox で始まる形を 1 つの式にまとめた）
-id = "slack-token"
-name = "Slack のトークン"
-kind = "業務・チャットのサービス"
+# 前後の区切りの条件を、前後が値の文字（英数字と _ ~ . -）でないことに置き換えた
+id = "azure-ad-client-secret"
+name = "Azure AD のクライアントシークレット"
+kind = "クラウドのキー"
 confidence = "high"
-keywords = ["xox"]
-regex = '''\b(?:xoxe\.)?xox[abeoprs]-[0-9A-Za-z-]{10,250}(?![A-Za-z0-9])'''
+keywords = ["q~"]
+regex = '''(?<![A-Za-z0-9_~.-])[A-Za-z0-9_~.]{3}[0-9]Q~[A-Za-z0-9_~.-]{31,34}(?![A-Za-z0-9_~-])'''
 group = 0
-show_prefix = 5
+show_prefix = 0
+source = "gitleaks:azure-ad-client-secret"
+source_version = "v8.30.1"
+example = "{alnum:3}8Q~{base64url:34}"
 
 [[rules]]
-# 出典: gitleaks の slack-webhook-url
-id = "slack-webhook-url"
-name = "Slack の Webhook の URL"
-kind = "Webhook の URL"
-confidence = "high"
-keywords = ["hooks.slack.com"]
-regex = '''(?:\bhttps?://)?\bhooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9+/]{43,56}(?![A-Za-z0-9])'''
-group = 0
-show_prefix = 23
-
-[[rules]]
-# 出典: gitleaks の gcp-api-key
 id = "google-api-key"
 name = "Google の API キー"
 kind = "クラウドのキー"
@@ -98,32 +128,248 @@ keywords = ["aiza"]
 regex = '''\bAIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9])'''
 group = 0
 show_prefix = 4
+source = "gitleaks:gcp-api-key"
+source_version = "v8.30.1"
+example = "AIza{base64url:35}"
 
 [[rules]]
-# 出典: gitleaks の openai-api-key
-id = "openai-api-key"
-name = "OpenAI の API キー"
-kind = "AI のサービス"
+# このツール独自の規則（GOCSPX- に続く 28 文字）
+id = "google-oauth-client-secret"
+name = "Google の OAuth クライアントシークレット"
+kind = "クラウドのキー"
 confidence = "high"
-keywords = ["t3blbkfj"]
-regex = '''\b(?:sk-(?:proj|svcacct|admin)-(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58})T3BlbkFJ(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58})|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20})(?![A-Za-z0-9])'''
-group = 0
-show_prefix = 3
-
-[[rules]]
-# 出典: gitleaks の anthropic-api-key、anthropic-admin-api-key
-# （sk-ant- の後ろの種類と長さを広げた）
-id = "anthropic-api-key"
-name = "Anthropic の API キー"
-kind = "AI のサービス"
-confidence = "high"
-keywords = ["sk-ant-"]
-regex = '''\bsk-ant-[a-z0-9]{2,10}-[A-Za-z0-9_-]{80,200}(?![A-Za-z0-9])'''
+keywords = ["gocspx-"]
+regex = '''\bGOCSPX-[A-Za-z0-9_-]{28}(?![A-Za-z0-9_-])'''
 group = 0
 show_prefix = 7
+source = "secret-miner"
+source_version = "-"
+example = "GOCSPX-{base64url:28}"
 
 [[rules]]
-# 出典: gitleaks の stripe-access-token
+# このツール独自の規則（ya29. で始まるアクセストークン。途中に . で区切った部分を持つものも拾う）
+id = "google-oauth-access-token"
+name = "Google の OAuth アクセストークン"
+kind = "クラウドのキー"
+confidence = "high"
+keywords = ["ya29."]
+regex = '''\bya29\.(?:[A-Za-z0-9_-]{1,2048}\.){0,3}[A-Za-z0-9_-]{30,2048}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 5
+source = "secret-miner"
+source_version = "-"
+example = "ya29.{base64url:120}"
+
+[[rules]]
+# このツール独自の規則（1//0 で始まるリフレッシュトークン）
+id = "google-oauth-refresh-token"
+name = "Google の OAuth リフレッシュトークン"
+kind = "クラウドのキー"
+confidence = "high"
+keywords = ["1//0"]
+regex = '''(?<![A-Za-z0-9/.:])1//0[A-Za-z0-9_-]{40,512}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 3
+source = "secret-miner"
+source_version = "-"
+example = "1//0{base64url:100}"
+
+# ---------------------------------------------------------------------------
+# 開発系サービス
+
+[[rules]]
+id = "github-token"
+name = "GitHub のトークン"
+kind = "開発系サービス"
+confidence = "high"
+keywords = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"]
+regex = '''\b(?:(?:ghp|gho|ghu|ghs|ghr)_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{82})(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 4
+source = "gitleaks:github-pat,github-oauth,github-app-token,github-refresh-token,github-fine-grained-pat"
+source_version = "v8.30.1"
+example = "ghp_{alnum:36}"
+
+[[rules]]
+# 長さの上限を広げた
+id = "gitlab-pat"
+name = "GitLab のアクセストークン"
+kind = "開発系サービス"
+confidence = "high"
+keywords = ["glpat-"]
+regex = '''\bglpat-[0-9A-Za-z_-]{20,300}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 6
+source = "gitleaks:gitlab-pat"
+source_version = "v8.30.1"
+example = "glpat-{base64url:20}"
+
+[[rules]]
+id = "npm-access-token"
+name = "npm のアクセストークン"
+kind = "開発系サービス"
+confidence = "high"
+keywords = ["npm_"]
+regex = '''(?i)\bnpm_[a-z0-9]{36}(?![a-z0-9])'''
+group = 0
+show_prefix = 4
+source = "gitleaks:npm-access-token"
+source_version = "v8.30.1"
+example = "npm_{alnum:36}"
+
+[[rules]]
+id = "pypi-upload-token"
+name = "PyPI のアップロードトークン"
+kind = "開発系サービス"
+confidence = "high"
+keywords = ["pypi-ageichlwas5vcmc"]
+regex = '''\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,1000}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 5
+source = "gitleaks:pypi-upload-token"
+source_version = "v8.30.1"
+example = "pypi-AgEIcHlwaS5vcmc{base64url:120}"
+
+[[rules]]
+id = "dockerhub-pat"
+name = "Docker Hub のアクセストークン"
+kind = "開発系サービス"
+confidence = "high"
+keywords = ["dckr_pat_"]
+regex = '''\bdckr_pat_[A-Za-z0-9_-]{27}(?![A-Za-z0-9_-])'''
+group = 0
+show_prefix = 9
+source = "betterleaks:dockerhub-personal-access-token"
+source_version = "v1.10.1"
+example = "dckr_pat_{base64url:27}"
+
+[[rules]]
+# 出典の規則のうち、ATATT3 で始まる形だけを採った（ラベルで探す形は採らない）
+id = "atlassian-api-token"
+name = "Atlassian の API トークン"
+kind = "開発系サービス"
+confidence = "high"
+keywords = ["atatt3"]
+regex = '''\bATATT3[A-Za-z0-9_=-]{186}(?![A-Za-z0-9_=-])'''
+group = 0
+show_prefix = 6
+source = "gitleaks:atlassian-api-token"
+source_version = "v8.30.1"
+example = "ATATT3{base64url:186}"
+
+[[rules]]
+id = "huggingface-access-token"
+name = "Hugging Face のアクセストークン"
+kind = "開発系サービス"
+confidence = "high"
+keywords = ["hf_"]
+regex = '''\bhf_[A-Za-z]{34}(?![A-Za-z0-9_])'''
+group = 0
+show_prefix = 3
+source = "gitleaks:huggingface-access-token"
+source_version = "v8.30.1"
+example = "hf_{alpha:34}"
+
+# ---------------------------------------------------------------------------
+# 業務・チャットのサービス
+
+[[rules]]
+# xox で始まる形を 1 つの式にまとめた
+id = "slack-token"
+name = "Slack のトークン"
+kind = "業務・チャットのサービス"
+confidence = "high"
+keywords = ["xox"]
+regex = '''\b(?:xoxe\.)?xox[abeoprs]-[0-9A-Za-z-]{10,250}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 5
+source = "gitleaks:slack-bot-token,slack-user-token,slack-legacy-token,slack-legacy-workspace-token,slack-config-access-token,slack-config-refresh-token"
+source_version = "v8.30.1"
+example = "xoxb-{digit:12}-{digit:12}-{alnum:24}"
+
+[[rules]]
+id = "slack-app-token"
+name = "Slack のアプリのトークン"
+kind = "業務・チャットのサービス"
+confidence = "high"
+keywords = ["xapp-"]
+regex = '''(?i)\bxapp-[0-9]-[a-z0-9]{1,32}-[0-9]{1,32}-[a-z0-9]{1,255}(?![a-z0-9])'''
+group = 0
+show_prefix = 5
+source = "gitleaks:slack-app-token"
+source_version = "v8.30.1"
+example = "xapp-1-{upper:11}-{digit:13}-{hex:64}"
+
+[[rules]]
+id = "notion-api-token"
+name = "Notion の API トークン"
+kind = "業務・チャットのサービス"
+confidence = "high"
+keywords = ["ntn_"]
+regex = '''\bntn_[0-9]{11}[A-Za-z0-9]{35}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 4
+source = "gitleaks:notion-api-token"
+source_version = "v8.30.1"
+example = "ntn_{digit:11}{alnum:35}"
+
+[[rules]]
+# このツール独自の規則（以前の形式の内部連携のトークン。secret_ に続く 43 文字）
+id = "notion-integration-secret"
+name = "Notion の内部連携のトークン（以前の形式）"
+kind = "業務・チャットのサービス"
+confidence = "high"
+keywords = ["secret_"]
+regex = '''\bsecret_[A-Za-z0-9]{43}(?![A-Za-z0-9_])'''
+group = 0
+show_prefix = 7
+source = "secret-miner"
+source_version = "-"
+example = "secret_{alnum:43}"
+
+[[rules]]
+# 出典の (?i) を文字クラスの形に書き換えた
+id = "figma-pat"
+name = "Figma のアクセストークン"
+kind = "業務・チャットのサービス"
+confidence = "high"
+keywords = ["figd_"]
+regex = '''(?i)\bfigd_[a-z0-9_-]{38,42}(?![a-z0-9_-])'''
+group = 0
+show_prefix = 5
+source = "betterleaks:figma-personal-access-token"
+source_version = "v1.10.1"
+example = "figd_{base64url:40}"
+
+[[rules]]
+# shpat_・shpca_・shppa_・shpss_ の 4 つの規則を 1 つの式にまとめた
+id = "shopify-token"
+name = "Shopify のトークン"
+kind = "業務・チャットのサービス"
+confidence = "high"
+keywords = ["shpat_", "shpca_", "shppa_", "shpss_"]
+regex = '''\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 6
+source = "gitleaks:shopify-access-token,shopify-custom-access-token,shopify-private-app-access-token,shopify-shared-secret"
+source_version = "v8.30.1"
+example = "shpat_{hex:32}"
+
+[[rules]]
+# 4 文字目を M・C に限らず EAA で始まる形に広げ、式の途中の (?i) を文字クラスの形に書き換えた
+id = "meta-access-token"
+name = "Meta のアクセストークン"
+kind = "業務・チャットのサービス"
+confidence = "high"
+keywords = ["eaa"]
+regex = '''\bEAA[A-Za-z0-9]{100,1000}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 3
+source = "gitleaks:facebook-page-access-token"
+source_version = "v8.30.1"
+example = "EAA{alnum:180}"
+
+[[rules]]
 id = "stripe-key"
 name = "Stripe のキー"
 kind = "業務・チャットのサービス"
@@ -132,9 +378,133 @@ keywords = ["sk_live_", "sk_test_", "sk_prod_", "rk_live_", "rk_test_", "rk_prod
 regex = '''\b(?:sk|rk)_(?:live|test|prod)_[0-9A-Za-z]{10,99}(?![A-Za-z0-9])'''
 group = 0
 show_prefix = 8
+source = "gitleaks:stripe-access-token"
+source_version = "v8.30.1"
+example = "sk_live_{alnum:24}"
 
 [[rules]]
-# 出典: gitleaks の jwt
+# 式の途中の (?i) を文字クラスの形に書き換えた
+id = "sendgrid-api-key"
+name = "SendGrid の API キー"
+kind = "業務・チャットのサービス"
+confidence = "high"
+keywords = ["sg."]
+regex = '''\bSG\.[A-Za-z0-9=_.-]{66}(?![A-Za-z0-9=_-])'''
+group = 0
+show_prefix = 3
+source = "gitleaks:sendgrid-api-token"
+source_version = "v8.30.1"
+example = "SG.{base64url:22}.{base64url:43}"
+
+# ---------------------------------------------------------------------------
+# AI のサービス
+
+[[rules]]
+id = "openai-api-key"
+name = "OpenAI の API キー"
+kind = "AI のサービス"
+confidence = "high"
+keywords = ["t3blbkfj"]
+regex = '''\b(?:sk-(?:proj|svcacct|admin)-(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58})T3BlbkFJ(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58})|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20})(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 3
+source = "gitleaks:openai-api-key"
+source_version = "v8.30.1"
+example = "sk-proj-{base64url:58}T3BlbkFJ{base64url:58}"
+
+[[rules]]
+# sk-ant- の後ろの種類と長さを広げた
+id = "anthropic-api-key"
+name = "Anthropic の API キー"
+kind = "AI のサービス"
+confidence = "high"
+keywords = ["sk-ant-"]
+regex = '''\bsk-ant-[a-z0-9]{2,10}-[A-Za-z0-9_-]{80,200}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 7
+source = "gitleaks:anthropic-api-key,anthropic-admin-api-key"
+source_version = "v8.30.1"
+example = "sk-ant-api03-{base64url:93}AA"
+
+# ---------------------------------------------------------------------------
+# Webhook の URL
+
+[[rules]]
+id = "slack-webhook-url"
+name = "Slack の Webhook の URL"
+kind = "Webhook の URL"
+confidence = "high"
+keywords = ["hooks.slack.com"]
+regex = '''(?:\bhttps?://)?\bhooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9+/]{43,56}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 23
+source = "gitleaks:slack-webhook-url"
+source_version = "v8.30.1"
+example = "https://hooks.slack.com/services/T{alnum:10}/B{alnum:10}/{alnum:24}"
+
+[[rules]]
+# このツール独自の規則（discord.com・discordapp.com の api/webhooks/<数字>/<トークン>）
+id = "discord-webhook-url"
+name = "Discord の Webhook の URL"
+kind = "Webhook の URL"
+confidence = "high"
+keywords = ["discord.com/api", "discordapp.com/api"]
+regex = '''(?:\bhttps?://)?\b(?:ptb\.|canary\.)?discord(?:app)?\.com/api/(?:v[0-9]{1,2}/)?webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{60,80}(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 19
+source = "secret-miner"
+source_version = "-"
+example = "https://discord.com/api/webhooks/{digit:18}/{base64url:68}"
+
+[[rules]]
+# このツール独自の規則（chat.googleapis.com の spaces/<ID>/messages?key=<API キー>&token=<トークン>）
+# URL の中の key= の値は google-api-key にも当たり、URL の全体の 1 件にまとまる（filters.py）
+id = "google-chat-webhook-url"
+name = "Google Chat の Webhook の URL"
+kind = "Webhook の URL"
+confidence = "high"
+keywords = ["chat.googleapis.com"]
+regex = '''(?:\bhttps://)?\bchat\.googleapis\.com/v1/spaces/[A-Za-z0-9_-]{1,64}/messages\?key=[A-Za-z0-9_-]{39}&(?:amp;)?token=[A-Za-z0-9_%=-]{20,200}(?![A-Za-z0-9%])'''
+group = 0
+show_prefix = 27
+source = "secret-miner"
+source_version = "-"
+example = "https://chat.googleapis.com/v1/spaces/{base64url:11}/messages?key=AIza{base64url:35}&token={base64url:43}%3D"
+
+[[rules]]
+# 末尾の /V2<トークン>（新しい形式の URL）も値に含めるようにした
+id = "teams-webhook-url"
+name = "Microsoft Teams の Webhook の URL"
+kind = "Webhook の URL"
+confidence = "high"
+keywords = ["webhook.office.com"]
+regex = '''\bhttps://[a-z0-9-]{1,63}\.webhook\.office\.com/webhookb2/[a-z0-9]{8}-(?:[a-z0-9]{4}-){3}[a-z0-9]{12}@[a-z0-9]{8}-(?:[a-z0-9]{4}-){3}[a-z0-9]{12}/IncomingWebhook/[a-z0-9]{32}/[a-z0-9]{8}-(?:[a-z0-9]{4}-){3}[a-z0-9]{12}(?:/V2[A-Za-z0-9_-]{20,80})?(?![A-Za-z0-9])'''
+group = 0
+show_prefix = 0
+source = "gitleaks:microsoft-teams-webhook"
+source_version = "v8.30.1"
+example = "https://{lower:8}.webhook.office.com/webhookb2/{hex:8}-{hex:4}-{hex:4}-{hex:4}-{hex:12}@{hex:8}-{hex:4}-{hex:4}-{hex:4}-{hex:12}/IncomingWebhook/{hex:32}/{hex:8}-{hex:4}-{hex:4}-{hex:4}-{hex:12}"
+
+# ---------------------------------------------------------------------------
+# 認証ヘッダ、JWT
+
+[[rules]]
+# curl の引数に限らず、ヘッダの書き方を拾うようにした（出典の規則のうち Authorization ヘッダの部分）
+# 値の文字に $ < { % を含めないので、変数の参照やひな形（$TOKEN、<token>、{token}、%TOKEN%）は拾わない
+id = "authorization-header"
+name = "認証ヘッダ（Authorization）"
+kind = "認証ヘッダ"
+confidence = "high"
+keywords = ["authorization"]
+regex = '''\b(?i:authorization)["']?[ \t]{0,10}[:=][ \t]{0,10}["']?(?i:bearer|basic)[ \t]{1,10}([A-Za-z0-9._~+/-]{8,8192}={0,3})(?![A-Za-z0-9])'''
+group = 1
+show_prefix = 0
+source = "gitleaks:curl-auth-header"
+source_version = "v8.30.1"
+example = "Authorization: Bearer {base64url:40}"
+free_form = true
+
+[[rules]]
 # 期限の切れたものも多いので、確度は「中」
 id = "jwt"
 name = "JWT"
@@ -144,15 +514,120 @@ keywords = ["eyj"]
 regex = '''\beyJ[A-Za-z0-9]{16,4096}\.ey[A-Za-z0-9/\\_-]{17,8192}\.(?:[A-Za-z0-9/\\_-]{10,4096}={0,2})?(?![A-Za-z0-9])'''
 group = 0
 show_prefix = 3
+source = "gitleaks:jwt"
+source_version = "v8.30.1"
+example = "eyJ{alnum:30}.eyJ{alnum:40}.{base64url:43}"
+
+# ---------------------------------------------------------------------------
+# 2 要素認証の秘密、回復キー
 
 [[rules]]
-# 出典: gitleaks の curl-auth-header のうち Authorization ヘッダの部分
-# （curl の引数に限らず、ヘッダの書き方を拾うようにした）
-id = "authorization-header"
-name = "認証ヘッダ（Authorization）"
-kind = "認証ヘッダ"
+# このツール独自の規則（otpauth:// の URL の secret= の値。Base32）
+id = "otpauth-secret"
+name = "2 要素認証の秘密（otpauth）"
+kind = "2 要素認証の秘密"
 confidence = "high"
-keywords = ["authorization"]
-regex = '''\b(?i:authorization)["']?[ \t]{0,10}[:=][ \t]{0,10}["']?(?i:bearer|basic)[ \t]{1,10}([A-Za-z0-9._~+/-]{8,8192}={0,3})(?![A-Za-z0-9])'''
+keywords = ["otpauth://"]
+regex = '''\botpauth://(?i:totp|hotp)/[^?\s"'<>]{0,256}\?(?:[^\s#"'<>]{0,512}?&)?(?i:secret)=([A-Za-z2-7]{16,128})(?![A-Za-z0-9])'''
 group = 1
 show_prefix = 0
+source = "secret-miner"
+source_version = "-"
+example = "otpauth://totp/{lower:8}?secret={base32:32}&issuer={lower:8}"
+
+[[rules]]
+# このツール独自の規則（6 桁の数字を - でつないだ 8 組）
+id = "bitlocker-recovery-key"
+name = "BitLocker の回復キー"
+kind = "回復キー"
+confidence = "high"
+keywords = ["-"]
+regex = '''(?<![A-Za-z0-9-])[0-9]{6}(?:-[0-9]{6}){7}(?![A-Za-z0-9-])'''
+group = 0
+show_prefix = 0
+source = "secret-miner"
+source_version = "-"
+example = "{digit:6}-{digit:6}-{digit:6}-{digit:6}-{digit:6}-{digit:6}-{digit:6}-{digit:6}"
+
+# ---------------------------------------------------------------------------
+# コマンドの引数（値はパスワードの部分。$ < { % で始まる値は拾わない）
+
+[[rules]]
+# 出典の規則から、次の点を書き換えた
+#   - curl と -u・--user を同じ行に限った（出典は 5 行先まで）
+#   - 値をパスワードの部分（: の後ろ）にし、$ < { % で始まる値を外した
+#   - 値の文字を、引用符と空白を除く ASCII の文字にした
+id = "curl-user"
+name = "curl の -u・--user のパスワード"
+kind = "コマンドの引数"
+confidence = "high"
+keywords = ["curl"]
+regex = '''\bcurl\b[^\r\n]{0,500}?[ \t](?:-u[ \t]{0,10}|--user(?:=|[ \t]{1,10}))["']?[!#-&(-9;-_a-~]{1,128}:["']?([!#&(-;=-_a-z|-~][!#-&(-_a-~]{0,127})(?![!#-&(-_a-~])'''
+group = 1
+show_prefix = 0
+source = "gitleaks:curl-auth-user"
+source_version = "v8.30.1"
+example = "curl -u {lower:6}:{alnum:16}"
+free_form = true
+
+[[rules]]
+# このツール独自の規則（mysql・mysqldump・mysqladmin・mysqlsh の -p<値>・--password=<値>）
+id = "mysql-password"
+name = "mysql の -p・--password のパスワード"
+kind = "コマンドの引数"
+confidence = "high"
+keywords = ["mysql"]
+regex = '''\bmysql(?:dump|admin|sh)?\b[^\r\n]{0,200}?[ \t](?:-p|--password=)["']?([!#&(-;=-_a-z|-~][!#-&(-_a-~]{0,127})(?![!#-&(-_a-~])'''
+group = 1
+show_prefix = 0
+source = "secret-miner"
+source_version = "-"
+example = "mysql -u {lower:6} -p{alnum:16}"
+free_form = true
+
+[[rules]]
+# このツール独自の規則（sshpass の -p <値>。-p より前には、sshpass の引数（-e・-v・-h・-V、
+# 値を取る -f・-d・-P）だけを 4 つまで許す。ssh の -p <ポート> を値とみなさないため）
+id = "sshpass-password"
+name = "sshpass の -p のパスワード"
+kind = "コマンドの引数"
+confidence = "high"
+keywords = ["sshpass"]
+regex = '''\bsshpass(?:[ \t]{1,10}-(?:[ehvV]{1,4}|[fdP][ \t]{0,10}[^- \t\r\n][^ \t\r\n]{0,256})){0,4}[ \t]{1,10}-p[ \t]{0,10}["']?([!#&(-;=-_a-z|-~][!#-&(-_a-~]{0,127})(?![!#-&(-_a-~])'''
+group = 1
+show_prefix = 0
+source = "secret-miner"
+source_version = "-"
+example = "sshpass -p {alnum:16}"
+free_form = true
+
+# ---------------------------------------------------------------------------
+# パスワードのハッシュ（ハッシュから元のパスワードを総当たりで探せるので「低」で出す）
+
+[[rules]]
+# このツール独自の規則（$2a$・$2b$・$2y$ に続く 2 桁のコストと 53 文字）
+id = "bcrypt-hash"
+name = "パスワードのハッシュ（bcrypt）"
+kind = "パスワードのハッシュ"
+confidence = "low"
+keywords = ["$2a$", "$2b$", "$2y$"]
+regex = '''(?<![A-Za-z0-9$])\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}(?![A-Za-z0-9./])'''
+group = 0
+show_prefix = 4
+source = "secret-miner"
+source_version = "-"
+example = "$2b$12${alnum:53}"
+
+[[rules]]
+# このツール独自の規則（$argon2id$・$argon2i$・$argon2d$ の PHC 文字列の形）
+id = "argon2-hash"
+name = "パスワードのハッシュ（argon2）"
+kind = "パスワードのハッシュ"
+confidence = "low"
+keywords = ["$argon2"]
+regex = '''(?<![A-Za-z0-9$])\$argon2(?:id|i|d)\$(?:v=[0-9]{1,3}\$)?m=[0-9]{1,10},t=[0-9]{1,10},p=[0-9]{1,3}\$[A-Za-z0-9+/]{8,128}\$[A-Za-z0-9+/]{16,512}(?![A-Za-z0-9+/])'''
+group = 0
+show_prefix = 7
+source = "secret-miner"
+source_version = "-"
+example = "$argon2id$v=19$m=65536,t=3,p=4${base64:22}${base64:43}"

@@ -18,7 +18,7 @@ from datetime import datetime
 
 from . import __version__
 from .detectors import Hit, known
-from .filters import merge_same_position
+from .filters import merge_hits
 from .mask import Masker
 from .report import (
     ScanResult,
@@ -261,27 +261,35 @@ def run_scan(args: argparse.Namespace) -> int:
         _err(str(exc))
         return 2
 
+    # hits は重なりをまとめた後の検出（表示・件数・番号付けに使う）。raw_hits はまとめる前の
+    # 検出で、他の検出に含まれてまとめられた値も、伏せる値の一覧に入れるために使う
     hits: list[Hit] = []
+    raw_hits: list[Hit] = []
     for entry in entries:
         record = FileRecord(path=entry.display, kind=entry.table or "text")
         file_hits: list[Hit] = []
+        file_raw_hits: list[Hit] = []
         for unit in read_units(entry, settings, record):
             if unit is RESET:
                 file_hits = []
+                file_raw_hits = []
                 continue
             assert isinstance(unit, Unit)
             found = known.detect(unit, rules)
             if found:
-                file_hits.extend(merge_same_position(found))
+                file_raw_hits.extend(found)
+                file_hits.extend(merge_hits(found))
         hits.extend(file_hits)
+        raw_hits.extend(file_raw_hits)
         records.append(record)
 
     # 表示するパスも検査の単位にする（5.1）
     for record in records:
         found = known.detect(Unit(record.path, record.path, "path"), rules)
-        hits.extend(merge_same_position(found))
+        raw_hits.extend(found)
+        hits.extend(merge_hits(found))
 
-    masker = Masker(hits, labels.all_words)
+    masker = Masker(hits, labels.all_words, raw_hits)
     findings = group_findings(hits, masker)
 
     inspected = sum(1 for r in records if r.inspected)
