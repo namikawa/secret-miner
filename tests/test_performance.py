@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import random
 import time
 
@@ -213,4 +214,51 @@ def test_aws_pairs_on_one_line_scale_linearly(tmp_path):
     assert len(hits) > 1000 and {h.confidence for h in hits} == {"high"}
     small_time, _ = best_time(small_unit, 5)
     big_time, _ = best_time(big_unit, 2)
+    assert big_time <= small_time * RATIO_LIMIT, (small_time, big_time)
+
+
+# ---------------------------------------------------------------------------
+# 空白の無い長い 1 行に、検出が密に並ぶとき（圧縮した JSON など）
+
+
+def _json_line(n: int, seed: int = 20261113) -> str:
+    f = FakeFactory(seed)
+    records: list[str] = []
+    size = 0
+    while size < n:
+        record = f'{{"user":"u{len(records)}","password":"{f.mixed(11)}"}}'
+        records.append(record)
+        size += len(record) + 1
+    return "[" + ",".join(records) + "]"
+
+
+def _json_scan_time(tmp_path, n: int, repeat: int) -> tuple[float, int]:
+    data = tmp_path / f"json{n}"
+    data.mkdir()
+    (data / "a.json").write_text(_json_line(n), encoding="utf-8")
+    best = float("inf")
+    count = 0
+    for i in range(repeat):
+        out = tmp_path / f"jout{n}-{i}"
+        started = time.perf_counter()
+        code = cli.main(["scan", str(data), "--out", str(out)])
+        best = min(best, time.perf_counter() - started)
+        assert code == 1
+        (run_dir,) = list(out.iterdir())
+        count = len(json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))["findings"])
+    return best, count
+
+
+def test_dense_findings_on_one_long_line_scale_linearly(tmp_path, monkeypatch, capsys):
+    """1 行の JSON の検査から書き出しまでが、長さを 10 倍にしても 15 倍以内に収まる。
+
+    前後の文脈を作るたびに、空白の無い並びの全体を調べ直す作りなら、検出の数と並びの長さの
+    積で遅くなり、100 倍近くになる。
+    """
+    monkeypatch.chdir(tmp_path)
+    small_time, small_count = _json_scan_time(tmp_path, 10_000, 3)
+    big_time, big_count = _json_scan_time(tmp_path, 100_000, 1)
+    capsys.readouterr()
+    # 試験の前提: パスワードの値をすべて拾っている
+    assert small_count > 200 and big_count > 9 * small_count
     assert big_time <= small_time * RATIO_LIMIT, (small_time, big_time)

@@ -428,7 +428,6 @@ def test_length_bounds():
         ("合言葉：あ", Reason.TOO_SHORT),
         ("合言葉：" + "ぬ" * 21, Reason.TOO_LONG),
         ("合言葉：なし", Reason.MENTION),
-        ("合言葉：パスフレーズ", Reason.DESCRIPTIVE),
         ("合言葉：●●●●", Reason.MASKED),
         (f"パスワード：{PHRASE}", Reason.MENTION),
         (f"合言葉は{PHRASE}", Reason.MENTION),
@@ -464,6 +463,57 @@ def test_confidence(text, value, conf):
     assert [(h.value, h.confidence) for h in label.detect(text_unit(text), LABELS)] == [
         (value, conf)
     ]
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "合言葉：【{v}】",
+        "合言葉：（{v}）",
+        "合言葉：({v})",
+        '合言葉："{v}"',
+        "合言葉：'{v}'",
+        "合言葉：`{v}`",
+        "合言葉：**{v}**",
+        "合言葉：『{v}』",
+        "合言葉：[{v}]",
+        "合言葉：「 {v} 」",
+    ],
+)
+def test_phrase_wrappers(template):
+    """日本語の値も、包む記号を外して中身だけを値にする。"""
+    assert label_values(template.format(v=PHRASE)) == [PHRASE]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize(
+    "head,reason",
+    [
+        ("合言葉：別途　", Reason.MENTION),
+        ("合言葉：" + "ぬ" * 21 + " ", Reason.TOO_LONG),
+        ("合言葉：パスフレーズ\n", Reason.DESCRIPTIVE),
+    ],
+)
+def test_label_after_discarded_phrase(unit_of, where, head, reason):
+    """日本語の候補を捨てたときは、ラベルの直後から探し直し、後ろのラベルの値を拾う。"""
+    text = f"{head}PW: {STRONG}"
+    unit = unit_of(text, where)
+    results = label.scan(unit, LABELS)
+    assert results[0].reason == reason
+    assert [h.value for h in label.detect(unit, LABELS)] == [STRONG]
+    start = text.index(STRONG)
+    assert [(h.start, h.end, h.confidence) for h in hits(unit)] == [
+        (start, start + len(STRONG), "high")
+    ]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+def test_label_after_phrase_mention(unit_of, where):
+    """言及を含む日本語の候補が、後ろのラベルと値まで続いていても、後ろの値を拾う。"""
+    value = "Abcdef" + "12!x"
+    unit = unit_of(f"合言葉：別途連絡　PW: {value}", where)
+    assert [r.reason for r in label.scan(unit, LABELS)] == [Reason.MENTION, None]
+    assert [(h.value, h.confidence) for h in hits(unit)] == [(value, "high")]
 
 
 # ---------------------------------------------------------------------------

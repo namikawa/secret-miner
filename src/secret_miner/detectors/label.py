@@ -33,6 +33,7 @@ from ..extract import (
     extract_after_id,
     extract_phrase,
     extract_value,
+    phrase_start,
     skip_spaces,
     url_spans,
 )
@@ -327,8 +328,7 @@ def _url_end_at(urls: list[tuple[int, int]], starts: list[int], pos: int) -> int
 
 
 def _starts_japanese(norm: str, pos: int) -> bool:
-    if pos < len(norm) and norm[pos] in "「『":
-        pos += 1
+    pos = skip_spaces(norm, phrase_start(norm, pos))
     if pos >= len(norm):
         return False
     c = norm[pos]
@@ -407,7 +407,8 @@ def _read(
         phrase = True
     else:
         ext = extract_value(norm, text, pos, particles=particles)
-    next_pos = max(end, ext.end)
+    # 日本語の候補は、空白や後ろのラベルを含みうるので、捨てたときはラベルの直後から探し直す
+    next_pos = end if phrase and ext.reason is not None else max(end, ext.end)
     if ext.reason is not None:
         result.reason = ext.reason
         return result, next_pos
@@ -420,7 +421,7 @@ def _read(
         # 値がラベルの語そのもの（「合言葉：パスフレーズ」）
         if canonical(value) in matcher.info:
             result.reason = Reason.DESCRIPTIVE
-            return result, next_pos
+            return result, end
         conf = "low"
     else:
         reason = discard_reason(value, secret=info.secret, password=not info.secret)
