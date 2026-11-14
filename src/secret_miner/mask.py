@@ -2,10 +2,11 @@
 
 - 値: 見せてよい接頭辞だけを見せる（`ghp_…（40 文字）`）。接頭辞の無い規則は文字を見せない
   （`•••（9 文字・英大／英小／数字／記号）`）
-- ファイルのパス、列名、警告など、出力するすべての文字列から、今回検出した値を伏せる
+- 入力由来のファイルのパス、列名、警告などから、今回検出した値を伏せる
 - 前後の文脈は、すべての検出が終わってから作る。元の単位の上で、検出した値の区間、今回
   検出したどれかの値と同じ文字列のすべての出現、伏せ字用の値らしい文字列（3 文字以上の
-  ASCII の英数字・記号の並び。語の一覧の語は除く）を伏せてから、前後 40 文字に切る
+  ASCII の英数字・記号の並び。語の一覧の語は除く）を伏せてから、前後 40 文字に切る。
+  語の一覧と同じ値は、文脈では検出した区間だけを伏せる（CSV の読み直し前の値を除く）
 - 取りこぼしの集計の型（12.1）も、同じ伏せ方で伏せてから切る（window_pattern）
 """
 
@@ -15,6 +16,7 @@ import bisect
 import re
 import unicodedata
 from collections.abc import Iterable
+from dataclasses import dataclass
 
 from .detectors import Hit
 from .normalize import alnum_to_halfwidth, to_halfwidth, word_key
@@ -227,6 +229,18 @@ class _UnitRuns:
         return [(start, end, mask_run(end - start))]
 
 
+@dataclass(frozen=True)
+class ContextPart:
+    """伏せた文脈の区間。kind は text、mask、その検出の hit。"""
+
+    text: str
+    kind: str = "text"
+
+
+def context_text(parts: list[ContextPart]) -> str:
+    return "".join(part.text for part in parts)
+
+
 class Masker:
     """今回検出した値を持ち、出力する文字列を伏せる。"""
 
@@ -235,26 +249,37 @@ class Masker:
         hits: list[Hit],
         label_words: frozenset[str],
         extra_hits: Iterable[Hit] = (),
+        reset_hits: Iterable[Hit] = (),
     ) -> None:
         """hits は表示に使う検出（重なりをまとめた後のもの）。
 
-        extra_hits は、伏せる値の一覧にだけ足す検出（重なりをまとめる前のもの）。他の検出に
-        含まれてまとめられた値も、別の場所に出たときに伏せるために使う。hits に同じ値があれば、
-        その値の見せる接頭辞は hits の規則のものにし、前後の文脈で区間ごとに付ける伏せ字も
-        hits だけから作る。
+        extra_hits は、重なりのまとめ・許可リストなどで消した検出も含む。区間も文脈で伏せる。
+        reset_hits は CSV の読み直し前の検出。元の区間を使えないため、語の例外を当てない。
         """
+        extra_hits = list(extra_hits)
+        reset_hits = list(reset_hits)
+        self.user_rule_ids = {h.rule.id for h in [*hits, *extra_hits] if h.rule.user_defined}
+        self._context_exempt = {
+            to_halfwidth(h.value) for h in [*hits, *extra_hits] if word_key(h.value) in label_words
+        } - {to_halfwidth(h.value) for h in reset_hits}
         prefixes: dict[str, int] = {}
         for hit in hits:
             norm = to_halfwidth(hit.value)
             prefixes[norm] = max(prefixes.get(norm, 0), hit.rule.show_prefix)
         extra_prefixes: dict[str, int] = {}
         longest_prefix = max((h.rule.show_prefix for h in hits), default=0)
-        for hit in extra_hits:
+        for hit in [*extra_hits, *reset_hits]:
             norm = to_halfwidth(hit.value)
             if norm not in prefixes:
                 extra_prefixes[norm] = max(extra_prefixes.get(norm, 0), hit.rule.show_prefix)
             longest_prefix = max(longest_prefix, hit.rule.show_prefix)
         prefixes.update(extra_prefixes)
+        # パスなどは literal を先にかけるので、制御文字を置き換えた値も照らす。
+        for value in list(prefixes):
+            rendered = literal(value)
+            if rendered != value:
+                # 制御文字の置き換えで長さが変わるため、元の接頭辞の長さは使わない。
+                prefixes[rendered] = 0
         # 長い値から探す（短い値が長い値の一部であることがあるため）
         self._values = sorted(prefixes.items(), key=lambda kv: (-len(kv[0]), kv[0]))
         # 値を末尾の 3 文字で引ける索引にする。文字列ごとに、そこに現れる 3 文字の組に当たる値だけを
@@ -277,11 +302,15 @@ class Masker:
         self._runs_cache_chars = 0
         # 単位ごとの候補（開始の位置の順）。文脈を作るときに、窓にかかる候補だけを探すため
         by_unit: dict[int, list[Hit]] = {}
-        for hit in hits:
+        for hit in [*hits, *extra_hits]:
             by_unit.setdefault(id(hit.unit), []).append(hit)
         self._unit_hits: dict[int, tuple[list[int], list[Hit], int]] = {}
         for key, unit_hits in by_unit.items():
-            unit_hits.sort(key=lambda h: (h.start, h.end))
+            # 同じ区間の表示は、表示用の検出を優先する。
+            unique = {}
+            for hit in unit_hits:
+                unique.setdefault((hit.start, hit.end), hit)
+            unit_hits = sorted(unique.values(), key=lambda h: (h.start, h.end))
             starts = [h.start for h in unit_hits]
             longest = max(h.end - h.start for h in unit_hits)
             self._unit_hits[key] = (starts, unit_hits, longest)
@@ -354,9 +383,14 @@ class Masker:
 
     def context(self, unit: Unit, hit: Hit) -> str:
         """候補の前後の文脈を、伏せてから前後 40 文字に切って返す。"""
-        n = len(unit.text)
-        return self.excerpt(
-            unit, max(0, hit.start - CONTEXT_WIDTH), min(n, hit.end + CONTEXT_WIDTH)
+        return context_text(self.context_parts(unit, hit))
+
+    def context_parts(self, unit: Unit, hit: Hit) -> list[ContextPart]:
+        return self.excerpt_parts(
+            unit,
+            max(0, hit.start - CONTEXT_WIDTH),
+            min(len(unit.text), hit.end + CONTEXT_WIDTH),
+            hit,
         )
 
     def excerpt(self, unit: Unit, ws: int, we: int) -> str:
@@ -364,6 +398,12 @@ class Masker:
 
         単位の先頭・末尾まで届かないときは、その側に `…` を付ける。
         """
+        return context_text(self.excerpt_parts(unit, ws, we))
+
+    def excerpt_parts(
+        self, unit: Unit, ws: int, we: int, focus: Hit | None = None
+    ) -> list[ContextPart]:
+        """元の区間を伏せ、HTML の装飾と独立した区間の並びを返す。"""
         text, norm = unit.text, unit.norm
         n = len(text)
 
@@ -378,7 +418,7 @@ class Masker:
                 )
         hit_spans = {(s, e) for s, e, _ in values}
         for start, end, _prefix in self._occurrences(norm, ws, we):
-            if (start, end) not in hit_spans:
+            if (start, end) not in hit_spans and norm[start:end] not in self._context_exempt:
                 values.append((start, end, mask_run(end - start)))
         values = _merge(values)
 
@@ -392,20 +432,21 @@ class Masker:
                 masks.extend(runs.piece_masks(ps, pe))
         masks.sort()
 
-        parts = ["…"] if ws > 0 else []
+        parts = [ContextPart("…")] if ws > 0 else []
         pos = ws
         for start, end, display in masks:
             if end <= ws or start >= we:
                 continue
             if start > pos:
-                parts.append(literal(text[pos:start]))
-            parts.append(display)
+                parts.append(ContextPart(literal(text[pos:start])))
+            is_focus = focus is not None and start < focus.end and end > focus.start
+            parts.append(ContextPart(display, "hit" if is_focus else "mask"))
             pos = max(pos, end)
         if pos < we:
-            parts.append(literal(text[pos:we]))
+            parts.append(ContextPart(literal(text[pos:we])))
         if we < n:
-            parts.append("…")
-        return "".join(parts)
+            parts.append(ContextPart("…"))
+        return parts
 
     def window_pattern(
         self, text: str, start: int, end: int, *, cut_head: bool, cut_tail: bool

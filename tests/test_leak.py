@@ -1,6 +1,6 @@
 """漏れの試験（12.2）。受け入れ基準 6。
 
-合成のデータにかけた後、すべての出力（report.md、findings.json を読み戻した文字列、
+合成のデータにかけた後、すべての出力（report.html、findings.json を読み戻した文字列、
 標準出力、標準エラー）から、埋めた値の、見せてよい接頭辞を除く 4 文字以上の断片を探し、
 0 件であることを確かめる。4 文字の断片が無ければ、それより長い断片も無い。形式の決まった
 部分（`webhooks/` など、試験用の値の型の文字どおりの部分）の断片は、秘密ではないので除く。
@@ -13,6 +13,7 @@ import json
 
 import pytest
 from fakes import Fake, FakeFactory, fragments, fullwidth
+from html_helpers import html_text
 
 from secret_miner import cli
 from secret_miner.rules import load_known_rules, load_labels, load_user_rules, parse_example
@@ -48,6 +49,10 @@ def format_fragments() -> set[str]:
 def assert_no_fragments(
     planted: list[tuple[str, int]], outputs: dict[str, str], ignore: set[str] = frozenset()
 ) -> None:
+    outputs = dict(outputs)
+    for name, text in list(outputs.items()):
+        if text.startswith("<!doctype html>"):
+            outputs[name + "(text)"] = html_text(text)
     leaks = []
     for value, prefix in planted:
         part = secret_part(value, prefix)
@@ -175,7 +180,7 @@ def test_no_fragments_in_any_output(tmp_path, capsys, monkeypatch):
     assert code == 2  # 一部のみ検査・未検査がある
 
     (run_dir,) = list((tmp_path / "out").iterdir())
-    report = (run_dir / "report.md").read_text(encoding="utf-8")
+    report = (run_dir / "report.html").read_text(encoding="utf-8")
     doc = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
 
     # 試験の前提: 警告の経路を通っている
@@ -186,7 +191,7 @@ def test_no_fragments_in_any_output(tmp_path, capsys, monkeypatch):
     assert doc["summary"]["findings"] >= 20 + 2 * len(load_known_rules())
 
     outputs = {
-        "report.md": report,
+        "report.html": report,
         "findings.json": "\0".join(json_strings(doc)),
         "findings.json(raw)": (run_dir / "findings.json").read_text(encoding="utf-8"),
         "stdout": captured.out,
@@ -257,7 +262,7 @@ def test_contained_value_elsewhere_is_masked(tmp_path, capsys, monkeypatch, wher
     assert code == 1
 
     (run_dir,) = list((tmp_path / "out").iterdir())
-    report = (run_dir / "report.md").read_text(encoding="utf-8")
+    report = (run_dir / "report.html").read_text(encoding="utf-8")
     raw_json = (run_dir / "findings.json").read_text(encoding="utf-8")
     doc = json.loads(raw_json)
 
@@ -274,7 +279,7 @@ def test_contained_value_elsewhere_is_masked(tmp_path, capsys, monkeypatch, wher
     assert f"backup_{key[:4]}…（{len(key)} 文字）" in location["path"]
 
     outputs = {
-        "report.md": report,
+        "report.html": report,
         "findings.json": "\0".join(json_strings(doc)),
         "findings.json(raw)": raw_json,
         "stdout": captured.out,
@@ -376,7 +381,7 @@ def test_no_fragments_with_user_rules(tmp_path, capsys, monkeypatch):
     assert code == 1, captured.err
 
     (run_dir,) = list((tmp_path / "out").iterdir())
-    report = (run_dir / "report.md").read_text(encoding="utf-8")
+    report = (run_dir / "report.html").read_text(encoding="utf-8")
     doc = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
 
     # 試験の前提: 利用者の規則で検出し、見出しの行が利用者の語で見つかっている。利用者の語
@@ -394,7 +399,7 @@ def test_no_fragments_with_user_rules(tmp_path, capsys, monkeypatch):
     assert columns == {"合鍵", "メモ"}
 
     outputs = {
-        "report.md": report,
+        "report.html": report,
         "findings.json": "\0".join(json_strings(doc)),
         "findings.json(raw)": (run_dir / "findings.json").read_text(encoding="utf-8"),
         "stdout": captured.out,

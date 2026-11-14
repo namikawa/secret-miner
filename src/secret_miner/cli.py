@@ -25,8 +25,8 @@ from .report import (
     create_run_dir,
     file_messages,
     group_findings,
+    render_html,
     render_json,
-    render_markdown,
     write_private,
 )
 from .rules import (
@@ -365,6 +365,7 @@ def scan_entry(
     labels: Labels,
     policy: Policy,
     stats: LabelStats | None = None,
+    reset_hits: list[Hit] | None = None,
 ) -> tuple[list[Hit], list[Hit]]:
     """1 つのファイルを検査し、表示に使う検出と、まとめる前の検出（伏せる値の一覧に使う）を返す。
 
@@ -383,6 +384,8 @@ def scan_entry(
         if item is RESET:
             # 読み直す前に見つけた値（表の列だけで見つかる値を含む）は、伏せる値の一覧に残す
             raw_hits.extend(pending)
+            if reset_hits is not None:
+                reset_hits.extend(raw_hits)
             hits = []
             pending = []
             if file_stats is not None:
@@ -437,10 +440,13 @@ def run_scan(args: argparse.Namespace) -> int:
     rels: dict[str, str] = {}
     # 取りこぼしの集計（12.1）。型は、すべての検出が終わってから作る
     stats = LabelStats()
+    reset_hits: list[Hit] = []
     for entry in entries:
         rels[entry.display] = entry.rel
         record = FileRecord(path=entry.display, kind=entry.table or "text")
-        file_hits, file_raw_hits = scan_entry(entry, settings, record, rules, labels, policy, stats)
+        file_hits, file_raw_hits = scan_entry(
+            entry, settings, record, rules, labels, policy, stats, reset_hits
+        )
         hits.extend(file_hits)
         raw_hits.extend(file_raw_hits)
         records.append(record)
@@ -453,7 +459,7 @@ def run_scan(args: argparse.Namespace) -> int:
         allowed_path = path_matches(policy.allow_paths, record.path, rels.get(record.path))
         hits.extend(_settle(found, policy, allowed_path))
 
-    masker = Masker(hits, labels.all_words, raw_hits)
+    masker = Masker(hits, labels.all_words, raw_hits, reset_hits)
     findings = group_findings(hits, masker)
 
     inspected = sum(1 for r in records if r.inspected)
@@ -475,7 +481,7 @@ def run_scan(args: argparse.Namespace) -> int:
 
     try:
         run_dir = create_run_dir(out_dir, started_at)
-        write_private(os.path.join(run_dir, "report.md"), render_markdown(result, masker))
+        write_private(os.path.join(run_dir, "report.html"), render_html(result, masker))
         write_private(os.path.join(run_dir, "findings.json"), render_json(result, masker))
     except OSError as exc:
         say(f"エラー: レポートを書き出せません（{type(exc).__name__}）", sys.stderr)
@@ -493,7 +499,7 @@ def run_scan(args: argparse.Namespace) -> int:
         counts[finding.confidence] += 1
     summary = "・".join(f"{CONFIDENCE_LABEL[k]} {counts[k]:,}" for k in ("high", "medium", "low"))
     say(f"検出: {len(findings):,} 件（{summary}）")
-    say(f"レポート: {os.path.join(run_dir, 'report.md')}")
+    say(f"レポート: {os.path.join(run_dir, 'report.html')}")
     return exit_code
 
 
