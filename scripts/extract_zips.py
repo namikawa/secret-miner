@@ -95,21 +95,19 @@ def plan_entries(
     assigned = set()
     for entry, target, is_directory in entries:
         if not is_directory:
-            key = path_key(target.relative_to(root).parts)
-            if key in assigned or target.exists():
-                stem, extension = os.path.splitext(target.name)
-                number = 1
-                while True:
-                    suffix = "" if number == 1 else f"--{number}"
-                    candidate = target.with_name(f"{stem}--{archive_stem}{suffix}{extension}")
-                    key = path_key(candidate.relative_to(root).parts)
-                    if key not in destinations and key not in assigned:
-                        try:
-                            candidate.lstat()
-                        except FileNotFoundError:
-                            target = candidate
-                            break
-                    number += 1
+            stem, extension = os.path.splitext(target.name)
+            number = 1
+            while True:
+                suffix = "" if number == 1 else f"--{number}"
+                candidate = target.with_name(f"{stem}--{archive_stem}{suffix}{extension}")
+                key = path_key(candidate.relative_to(root).parts)
+                if not destinations.get(key, False) and key not in assigned:
+                    try:
+                        candidate.lstat()
+                    except FileNotFoundError:
+                        target = candidate
+                        break
+                number += 1
             assigned.add(key)
         planned.append((entry, target, is_directory))
     return planned
