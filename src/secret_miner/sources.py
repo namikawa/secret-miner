@@ -4,7 +4,7 @@
   （シンボリックリンクはたどらない）
 - 出力先は入力から除き、出力先やその中を直接指定したときは InputError を出す
 - BOM、設定で指定した文字コード、バイナリ（先頭 8 KB の NUL）、テキストの上限を見る
-- テキストはファイル全体を 1 単位に、CSV・TSV は欄ごとに 1 単位にする
+- テキストはファイル全体を 1 単位に、CSV・TSV・Excel は欄ごとに 1 単位にする
 """
 
 from __future__ import annotations
@@ -114,8 +114,9 @@ class ScanSettings:
     exclude: list[re.Pattern[str]] = field(default_factory=list)
     max_text_bytes: int = 50 * 1024 * 1024
     max_csv_field_chars: int = 64 * 1024 * 1024
+    max_xlsx_bytes: int = 1024 * 1024 * 1024
     encodings: list[tuple[re.Pattern[str], str]] = field(default_factory=list)
-    # CSV の見出しの行の判定に使う語（word_key をかけた形）
+    # CSV・TSV・Excel の見出しの行の判定に使う語（word_key をかけた形）
     header_words: frozenset[str] = frozenset()
 
     def encoding_for(self, entry: Entry) -> str | None:
@@ -130,7 +131,7 @@ class Entry:
     display: str
     real: str
     rel: str
-    table: str | None  # "csv" / "tsv" / None（テキスト）
+    table: str | None  # "csv" / "tsv" / "xlsx" / None（テキスト）
 
 
 @dataclass
@@ -183,6 +184,8 @@ def _table_kind(name: str) -> str | None:
         return "csv"
     if lower.endswith(".tsv"):
         return "tsv"
+    if lower.endswith((".xlsx", ".xlsm", ".xls", ".xlsb")):
+        return "xlsx"
     return None
 
 
@@ -287,7 +290,7 @@ def collect_files(
 
 @dataclass(frozen=True)
 class Location:
-    """元のデータでの場所。kind は text・csv・path。"""
+    """元のデータでの場所。kind は text・csv・xlsx・path。"""
 
     path: str
     kind: str
@@ -298,8 +301,21 @@ class Location:
     column_name: str | None = None
     char: int | None = None
     start_line: int | None = None
+    sheet: str | None = None
+    sheet_index: int | None = None
+    part: str | None = None
 
     def sort_key(self) -> tuple:
+        if self.kind == "xlsx":
+            return (
+                self.path,
+                self.kind,
+                self.sheet_index or 0,
+                self.row or 0,
+                self.column_index or 0,
+                {"cell": 0, "link": 1, "formula": 2}[self.part],
+                self.char or 0,
+            )
         return (
             self.path,
             self.kind,
@@ -324,6 +340,9 @@ class Unit:
         "column_name",
         "start_line",
         "_line_starts",
+        "sheet",
+        "sheet_index",
+        "part",
     )
 
     def __init__(
@@ -335,6 +354,9 @@ class Unit:
         column_index: int | None = None,
         column_name: str | None = None,
         start_line: int | None = None,
+        sheet: str | None = None,
+        sheet_index: int | None = None,
+        part: str | None = None,
     ) -> None:
         self.text = text
         self.norm = to_halfwidth(text)
@@ -344,13 +366,23 @@ class Unit:
         self.column_index = column_index
         self.column_name = column_name
         self.start_line = start_line
+        self.sheet = sheet
+        self.sheet_index = sheet_index
+        self.part = part
         self._line_starts: list[int] | None = None
 
+    @property
+    def is_row_cell(self) -> bool:
+        return self.kind == "csv" or (self.kind == "xlsx" and self.part == "cell")
+
     def location(self, offset: int) -> Location:
-        if self.kind == "csv":
+        if self.kind in ("csv", "xlsx"):
             return Location(
                 path=self.path,
-                kind="csv",
+                kind=self.kind,
+                sheet=self.sheet,
+                sheet_index=self.sheet_index,
+                part=self.part,
                 row=self.row,
                 column_index=self.column_index,
                 column_name=self.column_name,
@@ -372,7 +404,7 @@ class Unit:
 
 @dataclass
 class Row:
-    """CSV・TSV の 1 件と、その件に効く見出しの行（表の検出器に渡す）。
+    """CSV・TSV の 1 件か Excel の 1 行と、それに効く見出しの行（表の検出器に渡す）。
 
     cells は列の順の欄の単位（空の欄は None）、header はその件に効く見出しの行の欄の文字列
     （見出しの行そのものなら、その行）、is_header はこの件が見出しの行か。
@@ -544,6 +576,26 @@ def read_units(entry: Entry, settings: ScanSettings, record: FileRecord) -> Iter
         record.size = os.stat(entry.real).st_size
         with open(entry.real, "rb") as f:
             head = f.read(HEAD_BYTES)
+        if entry.table == "xlsx":
+            from .xlsx import read_workbook
+
+            record.kind = "xlsx"
+            if head.startswith(b"PK\x03\x04"):
+                if entry.real.lower().endswith(".xlsb"):
+                    record.fail(
+                        "Excel のバイナリ形式（xlsb）のため読めない。xlsx か CSV で保存し直す"
+                    )
+                else:
+                    yield from read_workbook(entry, settings, record)
+                return
+            if head.startswith(b"\xd0\xcf\x11\xe0"):
+                record.fail(
+                    "Excel の古い形式（xls）か暗号化したブックのため読めない。"
+                    "xlsx か CSV で保存し直す（暗号化したブックはパスワードを外す）"
+                )
+                return
+            entry = Entry(entry.display, entry.real, entry.rel, None)
+            record.kind = "text"
         configured = settings.encoding_for(entry)
         try:
             # 先頭だけで決まるバイナリの判定と、テキストの上限を、ファイル全体を読む
@@ -571,7 +623,8 @@ def read_units(entry: Entry, settings: ScanSettings, record: FileRecord) -> Iter
         else:
             yield from _read_table(entry, settings, record, decision)
     except (OSError, UnicodeDecodeError) as exc:
-        yield RESET
+        if entry.table != "xlsx":
+            yield RESET
         record.fail(f"読み込みに失敗した（{type(exc).__name__}）")
 
 
@@ -665,10 +718,52 @@ def header_key(cell: str) -> str:
     return word_key(strip_header_note(cell))
 
 
+class HeaderTracker:
+    """CSV・TSV・Excel 共通の見出しの行の判定（5.4）。
+
+    - 1 行目（空でない最初の行）は、常に見出しの行にする。
+    - 1 行目に語と一致する欄が無ければ、先頭の 20 行の中で、2 つ以上の欄が
+      語と一致する最初の行を見出しにする（表題の行の後に表が始まる一覧のため）。
+    - それ以後は、空の行の直後の行で、2 つ以上の欄が語と一致するものだけを
+      新しい見出しにする（データの行を見出しとみなして列がずれるのを防ぐため）。
+    - Excel で行番号が飛んだところは、空の行とみなす。
+    """
+
+    def __init__(self, words: frozenset[str]) -> None:
+        self.words = words
+        self.header: list[str] | None = None
+        self.first_seen = False
+        self.searching = False
+        self.after_blank = False
+        self.previous_row = 0
+
+    def accept(self, cells: list[str], row: int) -> tuple[list[str] | None, bool] | None:
+        if row > self.previous_row + 1:
+            self.after_blank = True
+        self.previous_row = row
+        if _is_blank(cells):
+            self.after_blank = True
+            return None
+        matches = sum(len(c) <= HEADER_CELL_MAX and header_key(c) in self.words for c in cells)
+        if self.searching and row > HEADER_SEARCH_ROWS:
+            self.searching = False
+        is_header = False
+        if not self.first_seen:
+            self.first_seen = True
+            is_header = True
+            self.searching = matches == 0
+        elif (self.searching or self.after_blank) and matches >= 2:
+            is_header = True
+            self.searching = False
+        self.after_blank = False
+        if is_header:
+            self.header = list(cells)
+        return self.header, is_header
+
+
 def _read_table(
     entry: Entry, settings: ScanSettings, record: FileRecord, decision: Decision
 ) -> Iterator[object]:
-    header_words = settings.header_words
     record.kind = entry.table or "csv"
 
     if entry.table == "tsv":
@@ -684,44 +779,18 @@ def _read_table(
         csv.field_size_limit(settings.max_csv_field_chars)
         reader = csv.reader(stream, delimiter=delimiter, strict=True)
         prev_line = 0
-        header: list[str] | None = None
-        first_seen = False
-        searching = False
-        after_blank = False
+        headers = HeaderTracker(settings.header_words)
         mismatch = 0
         try:
             for rec in reader:
                 row_no += 1
                 start_line = prev_line + 1
                 prev_line = reader.line_num
-                if _is_blank(rec):
-                    after_blank = True
+                decision_header = headers.accept(rec, row_no)
+                if decision_header is None:
                     continue
-                matches = sum(
-                    1
-                    for cell in rec
-                    if len(cell) <= HEADER_CELL_MAX and header_key(cell) in header_words
-                )
-                # 見出しの行（5.4）:
-                # - 1 行目（空でない最初の行）は、常に見出しの行にする
-                # - 1 行目に語と一致する欄が無ければ、先頭の 20 行の中で、2 つ以上の欄が
-                #   語と一致する最初の行を見出しにする（表題の行の後に表が始まる一覧のため）
-                # - それ以後は、空の行の直後の行で、2 つ以上の欄が語と一致するものだけを
-                #   新しい見出しにする（データの行を見出しとみなして列がずれるのを防ぐため）
-                if searching and row_no > HEADER_SEARCH_ROWS:
-                    searching = False
-                is_header = False
-                if not first_seen:
-                    first_seen = True
-                    is_header = True
-                    searching = matches == 0
-                elif (searching or after_blank) and matches >= 2:
-                    is_header = True
-                    searching = False
-                after_blank = False
-                if is_header:
-                    header = list(rec)
-                elif header is not None and len(rec) != len(header):
+                header, is_header = decision_header
+                if not is_header and header is not None and len(rec) != len(header):
                     mismatch += 1
                 cells: list[Unit | None] = []
                 for index, cell in enumerate(rec):

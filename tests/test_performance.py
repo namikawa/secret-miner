@@ -303,3 +303,67 @@ def test_dense_findings_on_one_long_line_scale_linearly(tmp_path, monkeypatch, c
     # 試験の前提: パスワードの値をすべて拾っている
     assert small_count > 200 and big_count > 9 * small_count
     assert big_time <= small_time * RATIO_LIMIT, (small_time, big_time)
+
+
+# ---------------------------------------------------------------------------
+# Excel のシートの流し読みと、表の検出までの所要時間
+
+
+def _xlsx_sheet(path, count: int, *, text: bool = False):
+    from xlsx_builder import Sheet, cell, row, write_book
+
+    header = row([cell("ID"), cell("メモ")], 1) if text else ""
+    body = header + "".join(
+        row([cell(str(i), kind="n")] + ([cell("通常の本文")] if text else []), i + bool(text))
+        for i in range(1, count + 1)
+    )
+    return write_book(path, [Sheet(body)])
+
+
+def test_xlsx_streaming_memory_and_time(tmp_path):
+    import gc
+    import tracemalloc
+
+    from secret_miner.filters import Policy
+
+    def peak(path):
+        gc.collect()
+        tracemalloc.start()
+        record = FileRecord(str(path))
+        count = 0
+        try:
+            for item in read_units(
+                Entry(str(path), str(path), path.name, "xlsx"), ScanSettings(), record
+            ):
+                if isinstance(item, Row):
+                    count += 1
+            _, maximum = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert record.status == "scanned"
+        return maximum, count
+
+    # ZIP の作成時のメモリは、読み込みの測定に含めない。
+    small_path = _xlsx_sheet(tmp_path / "small.xlsx", 10_000)
+    big_path = _xlsx_sheet(tmp_path / "big.xlsx", 100_000)
+    small_peak, small_count = peak(small_path)
+    big_peak, big_count = peak(big_path)
+    assert (small_count, big_count) == (10_000, 100_000)
+    print(f"Excel メモリの山: 1 万行 {small_peak:,} bytes / 10 万行 {big_peak:,} bytes")
+    assert big_peak <= small_peak * 2, (small_peak, big_peak)
+
+    text_path = _xlsx_sheet(tmp_path / "text.xlsx", 100_000, text=True)
+    record = FileRecord(str(text_path))
+    started = time.perf_counter()
+    hits, raw = cli.scan_entry(
+        Entry(str(text_path), str(text_path), text_path.name, "xlsx"),
+        ScanSettings(header_words=LABELS.header_words),
+        record,
+        RULES,
+        LABELS,
+        Policy(),
+        LabelStats(),
+    )
+    elapsed = time.perf_counter() - started
+    assert record.status == "scanned" and not hits and not raw
+    print(f"Excel 文字列を含む 10 万行（表の検出まで）: {elapsed:.3f} 秒")
