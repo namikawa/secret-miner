@@ -1,8 +1,8 @@
-"""表の検出器（6.5）: CSV・TSV の列と横の並び、Markdown の表。
+"""表の検出器（6.5）: CSV・TSV・Excel の列と横の並び、Markdown の表。
 
-CSV・TSV は、1 件（sources.Row）を、その件に効く見出しの行と一緒に受け取る。Markdown の表
-（見出しの行と `|---|` の区切りの行を持つもの）は、テキストと CSV の欄の中から探し、同じ形にして
-扱う。
+CSV・TSV の 1 件と Excel のシートの 1 行（sources.Row）を、それに効く見出しの行と一緒に受け取る。
+Markdown の表（見出しの行と `|---|` の区切りの行を持つもの）は、テキストと、CSV・TSV・Excel の欄の
+中から探し、同じ形にして扱う。
 
 - 列: 見出しの欄が、パスワード系かシークレット系のラベルの語で終わる列の値を拾う。見出しの欄は、
   末尾の括弧書きと `※` 以降を外してから照らす（`パスワード（必須）` は拾い、`パスワード変更日` は
@@ -379,7 +379,7 @@ def table_label_results(
     もの）。それ以外の理由で捨てたものは、今までどおりに数える。
     """
     matcher = matcher_for(labels)
-    label_cell = unit.kind == "csv" and matcher.cell_label(unit.text, whole=True) is not None
+    label_cell = unit.is_row_cell and matcher.cell_label(unit.text, whole=True) is not None
     out: set[int] = set()
     for index, result in enumerate(results):
         no_value = result.hit is None and result.reason is Reason.NO_VALUE

@@ -94,7 +94,9 @@ class _Parser(argparse.ArgumentParser):
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="secret-miner",
-        description="テキストと CSV のファイル群から認証情報らしい値を探し、伏せ字の一覧を出す",
+        description=(
+            "テキスト・CSV・Excel のファイル群から認証情報らしい値を探し、伏せ字の一覧を出す"
+        ),
         allow_abbrev=False,
     )
     parser.add_argument("--version", action="version", version=f"secret-miner {__version__}")
@@ -120,7 +122,7 @@ def build_parser() -> argparse.ArgumentParser:
 # 設定
 
 _TABLES = ("scan", "detect", "output", "allowlist", "rules")
-_SCAN_KEYS = {"include", "exclude", "max_text_mb", "max_csv_field_mb", "encoding"}
+_SCAN_KEYS = {"include", "exclude", "max_text_mb", "max_csv_field_mb", "max_xlsx_mb", "encoding"}
 _DETECT_KEYS = {"meeting_passcode"}
 _OUTPUT_KEYS = {"dir", "fail_on"}
 _ALLOWLIST_KEYS = {"values", "paths"}
@@ -218,6 +220,8 @@ def parse_config(doc: dict, base_dir: str = "") -> Config:
         settings.exclude = _glob_list(scan["exclude"], "scan.exclude")
     if "max_text_mb" in scan:
         settings.max_text_bytes = _megabytes(scan["max_text_mb"], "scan.max_text_mb")
+    if "max_xlsx_mb" in scan:
+        settings.max_xlsx_bytes = _megabytes(scan["max_xlsx_mb"], "scan.max_xlsx_mb")
     if "max_csv_field_mb" in scan:
         # csv.field_size_limit は C の long を超える値を受け付けないので、sys.maxsize に丸める
         settings.max_csv_field_chars = _megabytes(scan["max_csv_field_mb"], "scan.max_csv_field_mb")
@@ -364,7 +368,7 @@ def scan_entry(
 ) -> tuple[list[Hit], list[Hit]]:
     """1 つのファイルを検査し、表示に使う検出と、まとめる前の検出（伏せる値の一覧に使う）を返す。
 
-    CSV・TSV では、1 件の欄の検出と表の検出を、その件の Row を受け取ってからまとめる（同じ欄の
+    CSV・TSV の 1 件、Excel の 1 行では、欄の検出と表の検出を Row を受け取ってからまとめる（同じ欄の
     同じ値を、ラベルと表の両方が拾ったときに 1 つにまとめるため）。許可リストのパスに当たる
     ファイルも検査し、検出は伏せる値の一覧にだけ入れる。stats があれば、ラベルが当たった箇所の
     結果を足す（許可リストのパスに当たるファイルは、検出を出さないので足さない）。
@@ -388,9 +392,13 @@ def scan_entry(
             pending.extend(table.detect_row(item, labels))
         else:
             assert isinstance(item, Unit)
-            pending.extend(detect_unit(item, rules, labels, file_stats))
-            if item.kind == "csv":
-                continue
+            found = detect_unit(item, rules, labels, file_stats)
+            if item.is_row_cell:
+                pending.extend(found)
+            else:
+                raw_hits.extend(found)
+                hits.extend(_settle(found, policy, allowed_path))
+            continue
         raw_hits.extend(pending)
         hits.extend(_settle(pending, policy, allowed_path))
         pending = []

@@ -11,6 +11,7 @@ POSITIVES と、下の TABLE_FORMS）のそれぞれに、次の変形を機械�
 - CRLF: 前後の行と CRLF でつないだテキストのファイルにする
 - CP932: 前後の行と一緒に CP932 で書いたテキストのファイルにする
 - CSV の欄の中: CSV の 1 つの欄に入れる
+- xlsx の欄の中: Excel のシートの欄に入れる（表は行と列を保つ）
 
 書き方に当てはまらない変形は、理由を付けて外す（表の「当てはまらない」）。書き方と変形の組ごとに、
 拾えた割合を表にし、`-s` を付けたときと、試験が落ちたときに表示する。
@@ -31,6 +32,8 @@ import pytest
 from fakes import DIGITS, LOWER, FakeFactory, fullwidth
 from test_label import POSITIVES as LABEL_POSITIVES
 from test_url import POSITIVES as URL_POSITIVES
+from xlsx_builder import Sheet, write_book
+from xlsx_builder import rows as xlsx_rows
 
 from secret_miner.cli import scan_entry
 from secret_miner.detectors import Hit
@@ -57,7 +60,20 @@ NBSP_NAME = "NBSP"
 CRLF = "CRLF"
 CP932 = "CP932"
 IN_CSV = "CSV の欄の中"
-VARIANTS = [ORIGINAL, FULLWIDTH, DESU, KAGI, BACKTICK, BOLD, NBSP_NAME, CRLF, CP932, IN_CSV]
+IN_XLSX = "xlsx の欄の中"
+VARIANTS = [
+    ORIGINAL,
+    FULLWIDTH,
+    DESU,
+    KAGI,
+    BACKTICK,
+    BOLD,
+    NBSP_NAME,
+    CRLF,
+    CP932,
+    IN_CSV,
+    IN_XLSX,
+]
 WRAPS = {KAGI: ("「", "」"), BACKTICK: ("`", "`"), BOLD: ("**", "**")}
 # 値を包む記号の開き（すでに包んである書き方は、もう一度包まない）
 _OPENERS = ("「", "『", '"', "'", "`", "**", "(", "（", "【", "[")
@@ -99,6 +115,8 @@ def _csv_doc(line: str) -> Doc:
 
 
 def write_doc(directory, doc: Doc):
+    if doc.kind == "xlsx":
+        return write_book(directory / "doc.xlsx", [Sheet(xlsx_rows(doc.rows))])
     if doc.kind == "csv":
         path = directory / "doc.csv"
         buffer = io.StringIO(newline="")
@@ -118,7 +136,7 @@ def write_doc(directory, doc: Doc):
 def scan_doc(directory, doc: Doc) -> list[Hit]:
     """CLI と同じ流れで 1 つのファイルを検査し、表示に使う検出を返す。"""
     path = write_doc(directory, doc)
-    kind = "csv" if doc.kind == "csv" else None
+    kind = doc.kind if doc.kind in ("csv", "xlsx") else None
     entry = Entry(str(path), str(path), path.name, kind)
     settings = ScanSettings(header_words=LABELS.header_words)
     record = FileRecord(path=str(path))
@@ -220,6 +238,8 @@ def line_variant(case: LineCase, variant: str) -> tuple[Doc, str]:
         return _text_doc(case.line, encoding="cp932"), value
     if variant == IN_CSV:
         return _csv_doc(case.line), value
+    if variant == IN_XLSX:
+        return Doc("xlsx", rows=_csv_doc(case.line).rows), value
     raise AssertionError(variant)
 
 
@@ -327,12 +347,23 @@ def table_variant(form: TableForm, value: str, variant: str) -> tuple[Doc, str, 
     others = {v: (fullwidth(v) if variant == FULLWIDTH else v) for v, _c, _r in form.others}
     if form.markdown:
         text = markdown(rows, sep)
-        if variant == IN_CSV:
+        if variant in (IN_CSV, IN_XLSX):
             body = f"アカウントです\n\n{text}\n\n以上"
-            return Doc("csv", rows=(("user", "text"), ("bot", body))), shown, others
+            return (
+                Doc(
+                    "xlsx" if variant == IN_XLSX else "csv", rows=(("user", "text"), ("bot", body))
+                ),
+                shown,
+                others,
+            )
         body = newline.join([BEFORE_LINE, "", *text.split("\n"), "", AFTER_LINE]) + newline
         return Doc("text", text=body, encoding=encoding, newline=newline), shown, others
-    doc = Doc("csv", rows=tuple(tuple(r) for r in rows), encoding=encoding, newline=newline)
+    doc = Doc(
+        "xlsx" if variant == IN_XLSX else "csv",
+        rows=tuple(tuple(r) for r in rows),
+        encoding=encoding,
+        newline=newline,
+    )
     return doc, shown, others
 
 
@@ -373,7 +404,7 @@ def check_all(title: str, results: Results) -> None:
     assert failed == [], table
     # すべての書き方が、原形と CRLF・CP932 で試されている（当てはまらないとして外していない）
     for row in results.values():
-        assert all(not isinstance(row[v], str) for v in (ORIGINAL, CRLF, CP932))
+        assert all(not isinstance(row[v], str) for v in (ORIGINAL, CRLF, CP932, IN_XLSX))
 
 
 def _run_lines(tmp_path, cases: list[LineCase]) -> Results:

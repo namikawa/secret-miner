@@ -1,7 +1,7 @@
 [project]
 name = "secret-miner"
 version = "0.1.0"
-description = "テキストと CSV のファイル群から認証情報らしい値を探し、値を伏せ字にした一覧を出すコマンドラインツール"
+description = "テキスト・CSV・Excel のファイル群から認証情報らしい値を探し、値を伏せ字にした一覧を出すコマンドラインツール"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]

@@ -25,6 +25,7 @@ from .stats import (
     PATTERN_WIDTH,
     StatsSummary,
 )
+from .xlsx import column_letters
 
 STATUS_LABEL = {
     "scanned": "検査済み",
@@ -45,16 +46,20 @@ LIMITATIONS = [
     "「検出なし」は、認証情報が無いことの証明ではない。",
     "このバージョンは、既知の形式（サービスごとに決まった接頭辞・形式を持つ値）、"
     "ラベルと値（`パスワード：…` の形など）、URL の中の認証情報（ユーザー情報のパスワードと"
-    "クエリの値）、表の列と横の並び（CSV・TSV と Markdown の表）を探す。",
+    "クエリの値）、表の列と横の並び（CSV・TSV・Excel と Markdown の表）を探す。",
     "ラベルと値は、ラベルと同じ行で、区切りの後ろに続く値だけを拾う。次の行に書いた値、"
     "ラベルと値の間に言葉が挟まる形（`パスワードを…に変更`）は拾わない。CSV の別の行に"
     "分かれた値と、区切りの行（`|---|`）の無い表の列も拾わない。",
     "LLM を使わないので、文脈全体を読んで判断することはしない。決まった手がかり"
     "（形式、ラベル、表の構造、近くの語）の無い書き方は拾えない。",
     "日本語の値は、「合言葉」などのラベルに続く短いものしか拾わない。",
-    "見出しの無い CSV では、列の見出しを手がかりにした検出が効かない。",
-    "画像、添付ファイル、Office、PDF の中身は見ない"
+    "見出しの無い CSV やシートでは、列の見出しを手がかりにした検出が効かない。",
+    "画像、添付ファイル、Word・PowerPoint・PDF の中身は見ない"
     "（テキストか CSV に変換して渡したものだけを見る）。",
+    "Excel は xlsx・xlsm のワークシートの欄の値、リンク先、`://` を含む数式だけを見る。"
+    "コメント（メモ）、図形やグラフの中の文字、マクロなどは見ない。数値は保存された形で読み、"
+    "表示形式で付けた先頭の 0 などは値に入らない。数式の結果は保存されているものだけを読む。"
+    "古い形式（xls）、バイナリ形式（xlsb）、暗号化したブックは読めない。",
     "JSON の `\\uXXXX` で書かれた日本語は、ラベルとして読めない。",
     "値を分割したり符号化したりして書いたもの（間に空白を挟む、Base64 にする）は拾わない"
     "（`Authorization: Basic` の形を除く）。",
@@ -62,9 +67,12 @@ LIMITATIONS = [
     "集計に現れない。",
     "伏せ字は、検出しなかった英単語だけの値や日本語の値を伏せきれず、文脈や列名に残ることがある。"
     "ファイル名やディレクトリ名に書かれた値は、検出できたものだけを伏せ、"
-    "検出できなかったものは場所の表示にそのまま出る。",
+    "検出できなかったものは場所の表示にそのまま出る。シート名は検出にかけず、"
+    "ほかの場所で検出した値と同じ文字列だけを伏せる。",
     "EUC-JP と BOM の無い UTF-16 は自動では判定しない（設定で文字コードを指定する）。",
-    "CSV は 1 件ずつ読むが、1 件の大きさに比例したメモリを使う。",
+    "CSV は 1 件ずつ読むが、1 件の大きさに比例したメモリを使う。Excel はシートを 1 行ずつ読むが、"
+    "共有文字列の全体をメモリに持つ。値の見つかったテキストのファイルと CSV の件・Excel の行は、"
+    "レポートを作り終えるまでメモリに持つので、大きなファイルや検出の多い入力はメモリを多く使う。",
     "版の履歴や、削除済みの内容は見ない。データから消した値も、無効化するまでは有効なまま。",
 ]
 
@@ -166,7 +174,9 @@ def column_name(location: Location, masker: Masker) -> str | None:
 
 
 def row_context(hit: Hit, masker: Masker) -> str:
-    """CSV・TSV の表の検出の前後の文脈: 同じ行の欄を左から「<列名>: <欄の文脈>」の形で並べる。
+    """CSV・TSV・Excel の表の検出の前後の文脈。
+
+    同じ行の欄を左から「<列名>: <欄の文脈>」の形で並べる。
 
     列名は 7.1 の列名の規則で出し（出せなければ列番号）、欄の中身は前後の文脈と同じ伏せ方で
     伏せる。値の欄は値の前後 40 文字、ほかの欄は先頭の 40 文字までを見せる。空の欄は並べない。
@@ -185,7 +195,15 @@ def row_context(hit: Hit, masker: Masker) -> str:
         else:
             content = masker.excerpt(cell, 0, min(len(cell.text), ROW_CELL_WIDTH))
         name = column_name(cell.location(0), masker)
-        label = name if name is not None else f"{cell.column_index} 列目"
+        label = (
+            name
+            if name is not None
+            else (
+                f"{column_letters(cell.column_index)} 列"
+                if cell.kind == "xlsx"
+                else f"{cell.column_index} 列目"
+            )
+        )
         parts.append(f"{label}: {content}")
     if hit_index is None:
         return masker.context(hit.unit, hit)
@@ -219,8 +237,20 @@ def column_label(location: Location, masker: Masker) -> str:
     return f"{location.column_index} 列目"
 
 
+def sheet_name(location: Location, masker: Masker) -> str:
+    name = masker.mask_text(location.sheet or "")
+    return name[:40] + "…" if len(name) > 40 else name
+
+
 def format_location(location: Location, masker: Masker) -> str:
     path = masker.mask_text(location.path)
+    if location.kind == "xlsx":
+        part = {"cell": "セル", "link": "セルのリンク先", "formula": "セルの数式"}[location.part]
+        cell = f"{column_letters(location.column_index)}{location.row}"
+        return (
+            f"{path}  シート「{sheet_name(location, masker)}」・{cell} {part}・"
+            f"{location.char:,} 文字目"
+        )
     if location.kind == "csv":
         return (
             f"{path}  {location.row:,} 行目・{column_label(location, masker)}・"
@@ -442,6 +472,17 @@ def _location_json(location: Location, masker: Masker) -> dict:
     data: dict = {"path": masker.mask_text(location.path), "kind": location.kind}
     if location.kind == "text":
         data.update(line=location.line, column=location.column)
+    elif location.kind == "xlsx":
+        data.update(
+            sheet=sheet_name(location, masker),
+            sheet_index=location.sheet_index,
+            cell=f"{column_letters(location.column_index)}{location.row}",
+            row=location.row,
+            column_index=location.column_index,
+            column_name=column_name(location, masker) if location.part == "cell" else None,
+            part=location.part,
+            char=location.char,
+        )
     elif location.kind == "csv":
         data.update(
             row=location.row,
