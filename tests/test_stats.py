@@ -1,7 +1,7 @@
 """取りこぼしの集計（12.1）。PR 3c の受け入れ基準 2。
 
 ラベルが当たった箇所ごとの結果（値を採った、値が無かった、理由ごとに捨てた）の数と、ラベルの後ろ
-12 文字の型の上位 20 が、report.md と findings.json に出て、伏せ字を通っていることを確かめる。
+12 文字の型の上位 20 が、report.html と findings.json に出て、伏せ字を通っていることを確かめる。
 値は試験の実行時に作る。
 """
 
@@ -12,6 +12,7 @@ import json
 import random
 
 from fakes import DIGITS, LOWER, FakeFactory, fragments
+from html_helpers import html_text
 from test_label_leak import PIN
 from test_label_leak import build_dataset as build_label_dataset
 from test_leak import assert_no_fragments, format_fragments, json_strings
@@ -46,8 +47,10 @@ def label_stats(run) -> dict:
 
 
 def stats_section(report: str) -> str:
-    start = report.index("## 取りこぼしの集計")
-    end = report.index("## この検査で分からないこと")
+    if "<!doctype" in report:
+        report = html_text(report)
+    start = report.index("取りこぼしの集計ラベル")
+    end = report.index("この検査で分からないこと", start)
     return report[start:end]
 
 
@@ -89,13 +92,13 @@ def test_counts_by_outcome(tmp_path, scan):
     assert stats["pattern_width"] == 12
 
     section = stats_section(run.report)
-    assert "- ラベルが当たった箇所: 10 件" in section
-    assert "- 値を採った: 2 件" in section
-    assert "- 値が無かった: 2 件" in section
-    assert "- 値を捨てた: 6 件" in section
-    assert "  - 日本語で始まる言及: 1 件" in section
-    assert "  - ひな形・変数の参照・コードの式: 1 件" in section
-    # 0 件の理由は report.md には並べない
+    assert "ラベルが当たった箇所 10 件" in section
+    assert "値を採った 2 件" in section
+    assert "値が無かった 2 件" in section
+    assert "値を捨てた 6 件" in section
+    assert "日本語で始まる言及 1 件" in section
+    assert "ひな形・変数の参照・コードの式 1 件" in section
+    # 0 件の理由は report.html には並べない
     assert "URL の中の値" not in section
 
 
@@ -121,7 +124,7 @@ def test_table_url_and_path_are_not_counted(tmp_path, scan):
         0,
     )
     assert stats["patterns"] == []
-    assert "- 表のラベルの欄（値は表の検出器が見る）: 1 件" in run.report
+    assert "表のラベルの欄（値は表の検出器が見る） 1 件" in run.report
     assert "値を採れなかった箇所はありません。" in run.report
 
 
@@ -175,9 +178,11 @@ def test_patterns_top_20_in_count_order(tmp_path, scan):
     assert stats["labels"] == sum(counts)
 
     section = stats_section(run.report)
-    rows_md = [line for line in section.splitlines() if line.startswith("| ") and "型" not in line]
-    assert len(rows_md) == PATTERN_TOP
-    assert rows_md[0] == f"| 1 | {expected[0][0]} | {expected[0][1]} | 日本語で始まる言及 4 |"
+    rows_html = [
+        line for line in section.splitlines() if "日本語で始まる言及 " in line and " 件" not in line
+    ]
+    assert len(rows_html) == PATTERN_TOP
+    assert rows_html[0] == f"1 {expected[0][0]} {expected[0][1]} 日本語で始まる言及 4 "
     assert "値を採れなかった箇所の型は、全部で 25 種類。" in section
     # 同じ入力なら、毎回同じ結果になる
     again = scan("a.csv")
@@ -206,7 +211,7 @@ def test_patterns_mask_values_and_runs(tmp_path, scan):
     }
     assert label_stats(run)["taken"] == 1
     assert label_stats(run)["pattern_kinds"] == 3
-    assert f"| ：別途␣{PATTERN_MASK}␣で | 1 | 日本語で始まる言及 1 |" in run.report
+    assert f"：別途␣{PATTERN_MASK}␣で 1 日本語で始まる言及 1" in run.report
     assert WEAK not in json.dumps(run.findings, ensure_ascii=False) + run.report
 
 
@@ -293,7 +298,7 @@ def test_no_fragments_in_patterns(tmp_path, capsys, monkeypatch):
     assert cli.main(["scan", "data", "--out", "out"]) == 1
     captured = capsys.readouterr()
     (run_dir,) = list((tmp_path / "out").iterdir())
-    report = (run_dir / "report.md").read_text(encoding="utf-8")
+    report = (run_dir / "report.html").read_text(encoding="utf-8")
     raw_json = (run_dir / "findings.json").read_text(encoding="utf-8")
     doc = json.loads(raw_json)
 
@@ -304,7 +309,7 @@ def test_no_fragments_in_patterns(tmp_path, capsys, monkeypatch):
 
     outputs = {
         "label_stats": _stat_strings(doc),
-        "report.md(集計)": stats_section(report),
+        "report.html(集計)": stats_section(report),
         "findings.json(raw)": raw_json,
         "stdout": captured.out,
         "stderr": captured.err,
@@ -344,14 +349,14 @@ def test_run_at_sample_edge_split_by_value_is_masked_whole(tmp_path, scan):
     # 集計の型には、値の断片が 1 つも無い
     for name, text in {
         "label_stats": "\0".join(json_strings(stats)),
-        "report.md(集計)": stats_section(run.report),
+        "report.html(集計)": stats_section(run.report),
     }.items():
         assert not (fragments(value) & fragments(text)), name
     # 出力の全体にも無い（規則の ID `label-password` の中の `pass` は、値の断片ではないので除く）
     rule_ids = {rid for f in run.findings["findings"] for rid in f["rule_ids"]}
     ignore = set().union(*(fragments(rid) for rid in rule_ids))
     for name, text in {
-        "report.md": run.report,
+        "report.html": run.report,
         "findings.json": json.dumps(run.findings, ensure_ascii=False),
         "stdout": run.stdout,
         "stderr": run.stderr,

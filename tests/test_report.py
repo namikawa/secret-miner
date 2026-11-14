@@ -11,7 +11,6 @@ from fakes import FakeFactory
 
 from secret_miner.detectors import known
 from secret_miner.mask import Masker, mask_value
-from secret_miner.report import md_escape
 from secret_miner.rules import load_known_rules, load_labels
 from secret_miner.sources import Location, Unit
 
@@ -24,33 +23,22 @@ def write(path, text):
     path.write_text(text, encoding="utf-8")
 
 
-def unescaped_pipes(line: str) -> int:
-    return len(re.findall(r"(?<!\\)\|", line))
-
-
-def test_markdown_table_survives_pipes_backticks_and_tags(tmp_path, scan):
+def test_html_keeps_pipes_backticks_and_tags_as_text(tmp_path, scan):
     gh = FakeFactory().github()
     write(
         tmp_path / "a|b`<i>.md",
         f"表 | 列 ` 記号 <i 名 </b> 本文 ** {gh.value} ** ~ & [x] <script>\n",
     )
     run = scan(".")
-    rows = [line for line in run.report.splitlines() if line.startswith("| #")]
-    assert len(rows) == 1
-    # 6 列の表: 区切りの | は 7 個だけ
-    assert unescaped_pipes(rows[0]) == 7
-    assert not re.search(r"(?<!\\)[<>`]", rows[0])
-    for line in run.report.splitlines():
-        if line.startswith(("| ", "- ", "  - ")):
-            assert not re.search(r"(?<!\\)<", line), line
-    assert "\\| 列 \\` 記号 \\<i 名" in rows[0]
+    from html_helpers import ReportParser
 
-
-def test_md_escape():
-    text = "a|b`c<script>alert(1)</script>*_[x]~&\\\nnext"
-    escaped = md_escape(text)
-    assert "\n" not in escaped
-    assert escaped == ("a\\|b\\`c\\<script\\>alert(1)\\</script\\>\\*\\_\\[x\\]\\~\\&\\\\⏎next")
+    parser = ReportParser()
+    parser.feed(run.html)
+    assert len([tag for tag, _ in parser.elements if tag == "article"]) == 1
+    assert not {"script", "i", "b"} & {tag for tag, _ in parser.elements}
+    assert "表 | 列 ` 記号 <i 名" in run.report
+    assert "&lt;i 名" in run.html
+    assert "a|b`<i>.md" in run.report
 
 
 @pytest.mark.parametrize("umask", [0o000, 0o022, 0o077])
@@ -63,7 +51,7 @@ def test_permissions(tmp_path, scan, umask):
         os.umask(old)
     assert stat.S_IMODE(run.run_dir.stat().st_mode) == 0o700
     assert stat.S_IMODE((tmp_path / "out").stat().st_mode) == 0o700
-    for name in ("report.md", "findings.json"):
+    for name in ("report.html", "findings.json"):
         assert stat.S_IMODE((run.run_dir / name).stat().st_mode) == 0o600
 
 
@@ -210,10 +198,13 @@ def test_prefix_is_hidden_when_it_contains_a_detected_value(tmp_path, scan):
     assert "•••（32 文字・英大／英小／数字／記号）" in run.report
 
 
-def test_rule_id_equal_to_a_detected_value_is_masked(tmp_path, scan):
+def test_builtin_rule_id_equal_to_a_detected_value_is_preserved(tmp_path, scan):
     write(tmp_path / "a.txt", "Authorization: " + "Bearer authorization-header\n")
     run = scan("a.txt")
     assert run.code == 1
     raw_json = (run.run_dir / "findings.json").read_text(encoding="utf-8")
-    for text in (run.report, raw_json, run.stdout, run.stderr):
-        assert "authorization-header" not in text
+    assert run.findings["findings"][0]["rule_ids"] == ["authorization-header"]
+    assert "authorization-header" in run.report
+    assert "authorization-header" in raw_json
+    assert "authorization-header" not in run.stdout + run.stderr
+    assert "authorization-header" not in run.findings["findings"][0]["locations"][0]["context"]

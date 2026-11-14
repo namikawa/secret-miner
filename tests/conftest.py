@@ -10,6 +10,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(__file__))
 
+from html_helpers import html_text  # noqa: E402
+
 from secret_miner.cli import main  # noqa: E402
 
 
@@ -22,8 +24,12 @@ class Run:
 
     @property
     def report(self) -> str:
+        return html_text(self.html)
+
+    @property
+    def html(self) -> str:
         assert self.run_dir is not None
-        return (self.run_dir / "report.md").read_text(encoding="utf-8")
+        return (self.run_dir / "report.html").read_text(encoding="utf-8")
 
     @property
     def findings(self) -> dict:

@@ -33,7 +33,7 @@ TAKEN = "taken"
 # 表のラベルの欄（CSV の見出しの欄や、ラベルだけの欄。値は表の検出器が見る）
 TABLE_LABEL = "table_label"
 NO_VALUE = Reason.NO_VALUE.value
-# 結果の種類（findings.json のキーと、report.md に並べる順）
+# 結果の種類（findings.json のキーと、report.html に並べる順）
 DISCARD_REASONS: tuple[str, ...] = tuple(r.value for r in Reason if r is not Reason.NO_VALUE)
 OUTCOMES: tuple[str, ...] = (TAKEN, TABLE_LABEL, NO_VALUE, *DISCARD_REASONS)
 

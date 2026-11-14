@@ -1,6 +1,6 @@
 """漏れの試験（12.2）のうち、ラベルと値の検出器の値。PR 3a の受け入れ基準 4。
 
-ラベルの値を、テキストと CSV の欄とファイル名に埋め、すべての出力（report.md、findings.json を
+ラベルの値を、テキストと CSV の欄とファイル名に埋め、すべての出力（report.html、findings.json を
 読み戻した文字列、標準出力、標準エラー）に、値の 4 文字以上の断片が無いことを確かめる。
 4 文字未満の値（3 桁の暗証番号）は、値そのものも探す。12 文字より長い「合言葉」の値を埋め、
 同じ値を、検出されない書き方で、検出される値の隣にも置く。
@@ -104,7 +104,7 @@ def test_no_label_fragments_in_any_output(tmp_path, capsys, monkeypatch):
     assert code == 1
 
     (run_dir,) = list((tmp_path / "out").iterdir())
-    report = (run_dir / "report.md").read_text(encoding="utf-8")
+    report = (run_dir / "report.html").read_text(encoding="utf-8")
     raw_json = (run_dir / "findings.json").read_text(encoding="utf-8")
     doc = json.loads(raw_json)
 
@@ -118,7 +118,7 @@ def test_no_label_fragments_in_any_output(tmp_path, capsys, monkeypatch):
     assert not any(PIN in str(n) for n in numbers(doc))
 
     outputs = {
-        "report.md": report,
+        "report.html": report,
         "findings.json": "\0".join(json_strings(doc)),
         "findings.json(raw)": raw_json,
         "stdout": captured.out,
@@ -155,7 +155,7 @@ def test_wrapped_phrase_and_bare_repeat_are_masked(
     assert (finding["confidence"], finding["length"]) == ("low", len(phrase))
 
     outputs = {
-        "report.md": (run_dir / "report.md").read_text(encoding="utf-8"),
+        "report.html": (run_dir / "report.html").read_text(encoding="utf-8"),
         "findings.json": "\0".join(json_strings(doc)),
         "findings.json(raw)": raw_json,
         "stdout": captured.out,

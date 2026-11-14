@@ -1,6 +1,6 @@
 """漏れの試験（12.2）のうち、URL と表の検出器の値。PR 3b の漏れの試験。
 
-URL と表の値を、テキストと CSV の欄とファイル名に埋め、すべての出力（report.md、findings.json を
+URL と表の値を、テキストと CSV の欄とファイル名に埋め、すべての出力（report.html、findings.json を
 読み戻した文字列、標準出力、標準エラー）に、値の 4 文字以上の断片が無いことを確かめる。`&amp;pwd=`
 の値、許可リストで消した値、出さない設定にした会議のパスコードも含める。消した値は、検出される
 値の隣（前後の文脈に入るところ）にも置く。CSV の表の検出の文脈に並ぶ、同じ行の他の欄にも、
@@ -108,7 +108,7 @@ def test_no_url_and_table_fragments_in_any_output(tmp_path, capsys, monkeypatch)
     assert code == 1
 
     (run_dir,) = list((tmp_path / "out").iterdir())
-    report = (run_dir / "report.md").read_text(encoding="utf-8")
+    report = (run_dir / "report.html").read_text(encoding="utf-8")
     raw_json = (run_dir / "findings.json").read_text(encoding="utf-8")
     doc = json.loads(raw_json)
 
@@ -130,7 +130,7 @@ def test_no_url_and_table_fragments_in_any_output(tmp_path, capsys, monkeypatch)
     assert all(len(v) not in lengths for v in dropped)
 
     outputs = {
-        "report.md": report,
+        "report.html": report,
         "findings.json": "\0".join(json_strings(doc)),
         "findings.json(raw)": raw_json,
         "stdout": captured.out,
@@ -152,7 +152,7 @@ def test_values_found_before_reread_are_masked(tmp_path, capsys, monkeypatch):
     assert code == 2  # 一部のみ検査
 
     (run_dir,) = list((tmp_path / "out").iterdir())
-    report = (run_dir / "report.md").read_text(encoding="utf-8")
+    report = (run_dir / "report.html").read_text(encoding="utf-8")
     raw_json = (run_dir / "findings.json").read_text(encoding="utf-8")
     doc = json.loads(raw_json)
     # 試験の前提: 読み直したファイルの警告がパスとともに出る
@@ -160,7 +160,7 @@ def test_values_found_before_reread_are_masked(tmp_path, capsys, monkeypatch):
     assert "警告: " in captured.err
 
     outputs = {
-        "report.md": report,
+        "report.html": report,
         "findings.json": "\0".join(json_strings(doc)),
         "findings.json(raw)": raw_json,
         "stdout": captured.out,
