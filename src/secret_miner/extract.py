@@ -109,11 +109,13 @@ class Extracted:
     """切り出しの結果。reason が None なら [start, end) が値。
 
     値を採らなかったときも、end は切り出しで見た範囲の終わり（続きを探す位置に使う）。
+    closed_wrapper は、WRAPPERS の包みの閉じまで切り出したときだけ真（`**` の包みは含めない）。
     """
 
     start: int
     end: int
     reason: Reason | None = None
+    closed_wrapper: bool = False
 
 
 def skip_spaces(norm: str, pos: int) -> int:
@@ -206,13 +208,14 @@ def extract_value(norm: str, text: str, pos: int, *, particles: bool) -> Extract
     if is_masked(norm[start:end]):
         return Extracted(start, end, Reason.MASKED)
     wrapped = closer is not None and norm.startswith(closer, end)
+    closed_wrapper = wrapped and closer != "**"
     if not wrapped:
         end = _strip_tail(norm, text, start, end)
     if end <= start:
         return Extracted(start, match.end(), Reason.NO_VALUE)
     if _followed(norm, end, particles):
-        return Extracted(start, end, Reason.FOLLOWED)
-    return Extracted(start, end)
+        return Extracted(start, end, Reason.FOLLOWED, closed_wrapper=closed_wrapper)
+    return Extracted(start, end, closed_wrapper=closed_wrapper)
 
 
 def extract_after_id(norm: str, text: str, pos: int, *, particles: bool) -> Extracted:
@@ -265,6 +268,7 @@ def extract_phrase(norm: str, pos: int) -> Extracted:
         if closer is not None and norm.startswith(closer, end):
             break
         end += 1
+    closed_wrapper = closer is not None and closer != "**" and norm.startswith(closer, end)
     while end > start and norm[end - 1] in " \t\u00a0":
         end -= 1
     length = end - start
@@ -275,4 +279,4 @@ def extract_phrase(norm: str, pos: int) -> Extracted:
     phrase = norm[start:end]
     if any(word in phrase for word in value_words().phrase_mentions):
         return Extracted(start, end, Reason.MENTION)
-    return Extracted(start, end)
+    return Extracted(start, end, closed_wrapper=closed_wrapper)
