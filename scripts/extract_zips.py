@@ -3,6 +3,7 @@
 
 import argparse
 import lzma
+import os
 import shutil
 import stat
 import sys
@@ -42,9 +43,13 @@ def is_case_sensitive(root: Path) -> bool:
 
 
 def plan_entries(
-    archive: zipfile.ZipFile, root: Path, case_sensitive: bool
+    archive: zipfile.ZipFile, root: Path, case_sensitive: bool, archive_stem: str
 ) -> list[tuple[zipfile.ZipInfo, Path, bool]]:
     """書き込み前に全エントリと既存の展開先を検査する。"""
+
+    def path_key(parts: tuple[str, ...]) -> tuple[str, ...]:
+        return parts if case_sensitive else tuple(part.casefold() for part in parts)
+
     entries = []
     destinations: dict[tuple[str, ...], bool] = {}
     for entry in archive.infolist():
@@ -71,9 +76,9 @@ def plan_entries(
 
         for index in range(1, len(parts) + 1):
             prefix = parts[:index]
-            key = prefix if case_sensitive else tuple(part.casefold() for part in prefix)
+            key = path_key(prefix)
             needs_directory = index < len(parts) or is_directory
-            if key in destinations and not (destinations[key] and needs_directory):
+            if key in destinations and destinations[key] != needs_directory:
                 raise ValueError(f"conflicting archive path: {name!r}")
             destinations[key] = needs_directory
             target = root.joinpath(*prefix)
@@ -81,11 +86,33 @@ def plan_entries(
                 mode = target.lstat().st_mode
             except FileNotFoundError:
                 continue
-            if stat.S_ISLNK(mode) or not (needs_directory and stat.S_ISDIR(mode)):
-                raise ValueError(f"destination already exists: {target}")
+            if not (stat.S_ISDIR(mode) if needs_directory else stat.S_ISREG(mode)):
+                raise ValueError(f"conflicting destination: {target}")
 
         entries.append((entry, root.joinpath(*parts), is_directory))
-    return entries
+
+    planned = []
+    assigned = set()
+    for entry, target, is_directory in entries:
+        if not is_directory:
+            key = path_key(target.relative_to(root).parts)
+            if key in assigned or target.exists():
+                stem, extension = os.path.splitext(target.name)
+                number = 1
+                while True:
+                    suffix = "" if number == 1 else f"--{number}"
+                    candidate = target.with_name(f"{stem}--{archive_stem}{suffix}{extension}")
+                    key = path_key(candidate.relative_to(root).parts)
+                    if key not in destinations and key not in assigned:
+                        try:
+                            candidate.lstat()
+                        except FileNotFoundError:
+                            target = candidate
+                            break
+                    number += 1
+            assigned.add(key)
+        planned.append((entry, target, is_directory))
+    return planned
 
 
 def extract_archive(source: Path, root: Path, processed: Path, case_sensitive: bool) -> None:
@@ -95,7 +122,7 @@ def extract_archive(source: Path, root: Path, processed: Path, case_sensitive: b
     if destination.exists() or destination.is_symlink():
         raise ValueError(f"archive destination already exists: {destination}")
     with zipfile.ZipFile(source) as archive:
-        entries = plan_entries(archive, root, case_sensitive)
+        entries = plan_entries(archive, root, case_sensitive, source.stem)
         for entry, target, is_directory in entries:
             if is_directory:
                 target.mkdir(parents=True, exist_ok=True)
