@@ -91,6 +91,8 @@ _CLOSERS = ")]」』】}〕〉》"
 # 括弧で囲んだラベルの開き括弧と閉じ括弧
 _BRACKETS = {"【": "】", "[": "]", "<": ">"}
 _LINE_BREAKS = "\r\n\u2028\u2029"
+_BOLD_MARK_RE = re.compile(r"\*+|[\r\n\u2028\u2029]")
+_BOLD_TAIL_RE = re.compile(r"(?<!\*\*)\*\*:?$", re.ASCII)
 _SPACES = " \t\u00a0"
 # ID の語を探す範囲（`ID/PW` の形）
 _ID_WINDOW = 40
@@ -397,6 +399,27 @@ def _starts_japanese(norm: str, pos: int) -> bool:
     )
 
 
+def _bold_transitions(norm: str) -> list[int]:
+    """太字の状態が変わる位置。位置までの個数が奇数なら、同じ行で太字が開いている。
+
+    2〜3 個の星だけを数え、4 個以上の伏せ字は数えない。改行で状態を閉じ、
+    長い行でもラベルごとに行頭から数え直さない。
+    """
+    positions: list[int] = []
+    opened = False
+    for mark in _BOLD_MARK_RE.finditer(norm):
+        stars = mark.group()
+        if stars.startswith("*"):
+            if len(stars) not in (2, 3):
+                continue
+            opened = not opened
+            positions.append(mark.end())
+        elif opened:
+            opened = False
+            positions.append(mark.end())
+    return positions
+
+
 def _read(
     unit: Unit,
     matcher: Matcher,
@@ -406,6 +429,7 @@ def _read(
     end: int,
     urls: list[tuple[int, int]],
     url_starts: list[int],
+    bold_positions: list[int],
 ) -> tuple[LabelResult | None, int]:
     """ラベルの後ろの区切りと値を読む。
 
@@ -449,6 +473,13 @@ def _read(
     if glued and kind != "symbol":
         return None, end
 
+    # 同じ行でラベルより前に開いた太字だけを追い、区切り前に読み飛ばした飾りも数える。
+    bold_open = bisect.bisect_right(bold_positions, start) % 2 == 1
+    bold_open = bold_open and bisect.bisect_right(bold_positions, pos) % 2 == 1
+    if bold_open and norm.startswith("**", pos) and not norm.startswith("****", pos):
+        pos = skip_spaces(norm, pos + 2)
+        bold_open = False
+
     result = LabelResult(start, end, info.secret)
     if kind is None or pos >= n or norm[pos] in _LINE_BREAKS:
         result.reason = Reason.NO_VALUE
@@ -464,6 +495,14 @@ def _read(
         phrase = True
     else:
         ext = extract_value(norm, text, pos, particles=particles)
+    # `**Token Usage**:` のように、閉じの直後に続くコロンも値の外に置く。
+    bold_tail = (
+        _BOLD_TAIL_RE.search(norm, ext.start, ext.end)
+        if bold_open and not ext.closed_wrapper
+        else None
+    )
+    if bold_tail and bisect.bisect_right(bold_positions, bold_tail.start()) % 2 == 1:
+        ext = Extracted(ext.start, bold_tail.start(), ext.reason)
     # 日本語の候補は、空白や後ろのラベルを含みうるので、捨てたときはラベルの直後から探し直す
     next_pos = end if phrase and ext.reason is not None else max(end, ext.end)
     if ext.reason is not None:
@@ -504,6 +543,7 @@ def scan(unit: Unit, labels: Labels) -> list[LabelResult]:
     url_starts = [s for s, _ in urls]
     templates = _url_templates(norm, urls) if urls else []
     template_starts = [s for s, _ in templates]
+    bold_positions = _bold_transitions(norm)
     results: list[LabelResult] = []
     pos = 0
     while pos < n:
@@ -522,7 +562,9 @@ def scan(unit: Unit, labels: Labels) -> list[LabelResult]:
         if info is None or glued is None:
             pos = start + 1
             continue
-        result, next_pos = _read(unit, matcher, info, glued, start, end, urls, url_starts)
+        result, next_pos = _read(
+            unit, matcher, info, glued, start, end, urls, url_starts, bold_positions
+        )
         if result is None:
             pos = start + 1
             continue

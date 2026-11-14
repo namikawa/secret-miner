@@ -95,12 +95,17 @@ def value_words() -> ValueWords:
 # 値の形
 
 _IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
-# コードの式: 名前に、引用符で囲んだ文字列か Ruby の記号を添字・引数にした形
-# （`os.environ["PASSWORD"]`、`getenv('X')`、`credentials[:x]`）
+# コードの式: 呼び出し・添字をつないだ形。名前だけの引数は、呼び出す名前に `.` があるか、
+# 引数が定数の表記（大文字・数字・`_`）のときだけ認める（`Abc(def)` のような値を残す）。
+_STRING = r"""(?:"[^"]*"|'[^']*')"""
+_INDEX = rf"\[\s*(?:{_STRING}|:\w+)\s*\]"
+_CALL = rf"\(\s*(?:{_STRING}|{_IDENT})?\s*\)"
+_BARE_CALL = rf"\(\s*(?:{_STRING}|[A-Z_][A-Z0-9_]*)?\s*\)"
 _CALL_RE = re.compile(
-    rf"{_IDENT}(?:\.{_IDENT})*"
-    r"(?:\[\s*(?:\"[^\"]*\"|'[^']*'|:\w+)\s*\]|\(\s*(?:\"[^\"]*\"|'[^']*')\s*\))+"
-    r"(?:\.[A-Za-z_][\w.()\[\]\"':]*)?",
+    rf"(?:{_IDENT}{_BARE_CALL}|{_IDENT}(?:\.{_IDENT})+{_CALL}"
+    rf"|{_IDENT}(?:\.{_IDENT})*{_INDEX})"
+    rf"(?:{_BARE_CALL}|{_INDEX}|(?:\.{_IDENT})+(?:{_CALL}|{_INDEX}))*"
+    rf"(?:\.{_IDENT})*",
     re.ASCII,
 )
 _DOTTED_RE = re.compile(rf"({_IDENT})(?:\.{_IDENT})+", re.ASCII)
@@ -203,14 +208,15 @@ def is_template(value: str) -> bool:
         return True
     if _X_RUN_RE.search(value):
         return True
-    if _CALL_RE.fullmatch(value):
+    expression = value.removesuffix(";")
+    if _CALL_RE.fullmatch(expression):
         return True
-    dotted = _DOTTED_RE.fullmatch(value)
+    dotted = _DOTTED_RE.fullmatch(expression)
     if dotted:
         if dotted.group(1).lower() in words.code_roots:
             return True
         # 末尾の名前がラベルの語（`config.password`、`db.token`）
-        last = lower.rsplit(".", 1)[1]
+        last = expression.lower().rsplit(".", 1)[1]
         if last in _CODE_LABEL_TAILS:
             return True
     return False

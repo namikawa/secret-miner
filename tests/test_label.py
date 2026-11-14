@@ -13,7 +13,7 @@ import pytest
 from fakes import DIGITS, LOWER, FakeFactory
 
 from secret_miner.detectors import Hit, known, label
-from secret_miner.extract import url_spans
+from secret_miner.extract import WRAPPERS, url_spans
 from secret_miner.filters import merge_hits
 from secret_miner.rules import Labels, load_known_rules, load_labels
 from secret_miner.sources import Entry, FileRecord, ScanSettings, Unit, read_units
@@ -324,6 +324,140 @@ def test_extract(template):
     assert label_values(template.format(v=STRONG)) == [STRONG]
 
 
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize(
+    "value,symbol_conf,space_conf", [(STRONG, "high", "medium"), (WEAK, "medium", "low")]
+)
+@pytest.mark.parametrize(
+    "template,separator",
+    [
+        ("**パスワード：** {v}", True),
+        ("**パスワード：**`{v}`", True),
+        ('**パスワード：** "{v}"', True),
+        ("**パスワード：{v}**", True),
+        ("**パスワード：{v}**:", True),
+        ("**PW {v}**", False),
+        ("**パスワード**：{v}", True),
+        ("【暗証番号】**{v}**", True),
+        ("**見出し** **パスワード：{v}**", True),
+    ],
+)
+def test_bold_label_value(unit_of, where, value, symbol_conf, space_conf, template, separator):
+    text = template.format(v=value)
+    unit = unit_of(text, where)
+    start = text.index(value)
+    conf = symbol_conf if separator else space_conf
+    assert [(h.start, h.end, h.confidence, h.rule_ids) for h in hits(unit)] == [
+        (start, start + len(value), conf, [PW])
+    ]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+def test_bold_label_before_weak_password_and_footnote(unit_of, where):
+    text = "- **パスワード：** `password`[^https://example.com/p/note]"
+    assert spans(unit_of(text, where)) == [("password", "low", [PW])]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize("bold", [False, True])
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "Basic Autofill",
+        "API Key Rotation",
+        "Access Token Lifetime",
+        "Secret Manager",
+        "Token Usage",
+    ],
+)
+def test_bold_heading_is_not_a_value(unit_of, where, bold, heading):
+    separator = ":" if heading == "Token Usage" else "："
+    heading = f"**{heading}**" if bold else heading
+    assert hits(unit_of(f"- {heading}{separator}説明", where)) == []
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize(
+    "prefix",
+    ["", "**見出し**", *["**見出し" + nl for nl in ("\n", "\r", "\r\n", "\u2028", "\u2029")]],
+)
+def test_bold_value_suffix_without_open_label(unit_of, where, prefix):
+    value = F.example("Abc{digit:3}") + "**"
+    text = prefix + f"PW: {value}"
+    assert spans(unit_of(text, where)) == [(value, "high", [PW])]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize("template", ["**パスワード**：{v}", "**パスワード：** {v}"])
+def test_bold_closed_near_separator_keeps_value_suffix(unit_of, where, template):
+    value = STRONG + "**"
+    assert spans(unit_of(template.format(v=value), where)) == [(value, "high", [PW])]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+def test_bold_closed_inside_value_keeps_last_stars(unit_of, where):
+    value = STRONG + "**" + WEAK + "**"
+    assert spans(unit_of(f"**PW: {value}", where)) == [(value, "high", [PW])]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize("opener,closer", WRAPPERS.items())
+@pytest.mark.parametrize(
+    "value,conf", [(STRONG + "**", "high"), (WEAK + "**", "high"), (F.mixed(2) + "**", "medium")]
+)
+def test_bold_preserves_closed_wrapper_value(unit_of, where, opener, closer, value, conf):
+    baseline = f"PW: {opener}{value}{closer}"
+    text = f"**{baseline}**"
+    assert spans(unit_of(baseline, where)) == [(value, conf, [PW])]
+    unit = unit_of(text, where)
+    start = text.index(value)
+    assert [(h.start, h.end, h.confidence, h.rule_ids) for h in hits(unit)] == [
+        (start, start + len(value), conf, [PW])
+    ]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize("opener", WRAPPERS)
+def test_bold_unclosed_wrapper_still_removes_bold_tail(unit_of, where, opener):
+    assert spans(unit_of(f"**PW: {opener}{STRONG}**", where)) == [(STRONG, "high", [PW])]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+def test_bold_preserves_closed_wrapper_in_id_pair(unit_of, where):
+    value = STRONG + "**"
+    assert spans(unit_of(f"**ID/PW: alice/`{value}`**", where)) == [(value, "high", [PW])]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+def test_bold_preserves_closed_wrapper_in_phrase(unit_of, where):
+    value = PHRASE + "**"
+    assert spans(unit_of(f"**合言葉：「{value}」**", where)) == [(value, "low", [PW])]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize("stars", [4, 5, 6, 7, 8])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_masked_stars_do_not_open_bold(unit_of, where, stars, wrapped):
+    new_value = f"**{STRONG}**" if wrapped else STRONG + "**"
+    expected = STRONG if wrapped else new_value
+    text = f"旧 PW: {'*' * stars} / 新 PW: {new_value}"
+    unit = unit_of(text, where)
+    assert spans(unit) == [(expected, "high", [PW])]
+    assert [r.reason for r in label.scan(unit, LABELS)] == [Reason.MASKED, None]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize("stars", [4, 5, 6, 7, 8])
+def test_long_star_run_is_not_a_bold_tail(unit_of, where, stars):
+    value = STRONG + "*" * stars
+    assert spans(unit_of(f"**PW: {value}", where)) == [(value, "high", [PW])]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+def test_bold_and_italic_keep_single_trailing_star(unit_of, where):
+    assert spans(unit_of(f"***PW: {STRONG}***", where)) == [(STRONG + "*", "high", [PW])]
+
+
 @pytest.mark.parametrize(
     "text,reason",
     [
@@ -356,6 +490,52 @@ def test_particles_only_after_ha_or_space():
 
 # ---------------------------------------------------------------------------
 # 除外と確度（6.7）
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        'var token = props.getProperty("Cw_Token");',
+        "token = config.token;",
+        "const token = getToken();",
+        "token = os.getenv(TOKEN_NAME)",
+        "password = get_password()",
+        'var token = PropertiesService.getScriptProperties().getProperty("TOKEN");',
+        "api_key = settings.get(API_KEY_NAME);",
+        "token = getenv(TOKEN_NAME);",
+        "token = settings.get(key);",
+        'token = a.b().c("X");',
+        'token = settings.get(key)["TOKEN"].read();',
+        "password = credentials[:password]",
+        'password = config["auth"]["password"];',
+    ],
+)
+def test_code_expression_is_template(unit_of, where, text):
+    unit = unit_of(text, where)
+    assert hits(unit) == []
+    assert [r.reason for r in label.scan(unit, LABELS)] == [Reason.TEMPLATE]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize(
+    "template,value",
+    [
+        ('token = "{v}";', STRONG),
+        ("PW: {v}", STRONG + ";"),
+        ("PW: {v}", F.example("Pass(word){digit:1}")),
+        ("PW: {v}", F.example("{upper:1}{lower:2}({lower:3})")),
+        ("PW: {v}", F.example("{upper:1}{lower:2}({lower:3});")),
+    ],
+)
+def test_code_like_real_value_is_kept(unit_of, where, template, value):
+    text = template.format(v=value)
+    unit = unit_of(text, where)
+    start = text.index(value)
+    rule_id = SECRET if template.startswith("token") else PW
+    assert [(h.start, h.end, h.confidence, h.rule_ids) for h in hits(unit)] == [
+        (start, start + len(value), "high", [rule_id])
+    ]
 
 
 @pytest.mark.parametrize(
