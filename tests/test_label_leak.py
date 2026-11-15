@@ -14,7 +14,7 @@ import random
 
 import pytest
 from fakes import FakeFactory, fragments
-from test_leak import assert_no_fragments, format_fragments, json_strings
+from test_leak import assert_no_fragments, format_fragments, json_strings, without_run_time
 
 from secret_miner import cli
 
@@ -127,7 +127,8 @@ def test_no_label_fragments_in_any_output(tmp_path, capsys, monkeypatch):
     }
     assert_no_fragments(planted, outputs, format_fragments())
     for name, text in outputs.items():
-        assert PIN not in text, name
+        # 実行日時の数字（08:06 台など）と偶然に重ならないよう、実行日時を除いてから探す
+        assert PIN not in without_run_time(text), name
         assert not (fragments(phrase) & fragments(text)), name
 
 
