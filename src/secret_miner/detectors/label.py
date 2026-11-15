@@ -14,6 +14,8 @@
 - ラベルと区切り記号の間の飾り（`**`、`__`、バッククォート、引用符、閉じ括弧）と、括弧書きか
   `※` で始まる 15 文字までの注記を読み飛ばす。括弧で囲んだラベル（`【パスワード】`、`[PW]`、
   `<PW>`）は、閉じ括弧を区切りとみなす
+- ラベルの直後の包みの中にある値も拾う。JSON の文字列の中の JSON では、引用符の前の
+  バックスラッシュも飾り・包みに含め、値のエスケープを戻さずに採る
 - URL の中では働かない（URL の中の値は URL の検出器が扱う）。URL の直後に続く `<…>`（URL は `<` の
   手前で終わる）も、URL の中のひな形（`postgres://user:<password>@host/db`）とみなし、ラベルを探さない
 
@@ -30,7 +32,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from ..extract import (
+    WRAPPERS,
     Extracted,
+    escaped_quote_end,
     extract_after_id,
     extract_phrase,
     extract_value,
@@ -319,6 +323,10 @@ def _skip_decorations(norm: str, pos: int, bracket: str | None) -> tuple[int, bo
         if pos >= n:
             break
         c = norm[pos]
+        escaped_end = escaped_quote_end(norm, pos)
+        if escaped_end is not None:
+            pos = escaped_end
+            continue
         if c in "`\"'":
             pos += 1
             continue
@@ -481,6 +489,30 @@ def _read(
         bold_open = False
 
     result = LabelResult(start, end, info.secret)
+    if kind is None and end < n and _note_end(norm, end) is None:
+        # 直後の包みは元の文字で選ぶ。日本語のラベルでは ASCII の包みも認める。
+        opening = text[end]
+        japanese = any(not c.isascii() for c in text[start:end])
+        if opening in "「『【（" or (japanese and opening in "(\"'`"):
+            closer = WRAPPERS[norm[end]]
+            close = norm.find(closer, end + 1, end + 66)
+            value = norm[end + 1 : close] if close >= 0 else ""
+            reason = discard_reason(value, secret=info.secret, password=not info.secret)
+            if (
+                reason is None
+                and is_detect_like(value)
+                and _url_end_at(urls, url_starts, end + 1) is None
+            ):
+                rule = SECRET_RULE if info.secret else PASSWORD_RULE
+                result.hit = Hit(
+                    unit,
+                    end + 1,
+                    close,
+                    rule,
+                    confidence(value, strong_separator=False, low_label=info.low),
+                    [rule.id],
+                )
+                return result, close + 1
     if kind is None or pos >= n or norm[pos] in _LINE_BREAKS:
         result.reason = Reason.NO_VALUE
         return result, end

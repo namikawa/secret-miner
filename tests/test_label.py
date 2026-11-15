@@ -894,8 +894,13 @@ def test_cli_reports_label_values(tmp_path, scan):
         (f["confidence"], f["name"], f["rule_ids"], f["masked_value"]) for f in doc["findings"]
     )
     assert got == [
-        ("high", "パスワード（ラベル）", [PW], "•••（12 文字・英大／英小／数字）"),
         ("high", "パスワード（ラベル）", [PW], "•••（14 文字・英大／英小／数字）"),
+        (
+            "high",
+            "パスワード（ラベル）",
+            [PW, "proximity-password"],
+            "•••（12 文字・英大／英小／数字）",
+        ),
         ("low", "パスワード（ラベル）", [PW], "•••（6 文字・日本語など）"),
     ]
     kinds = {f["kind"] for f in doc["findings"]}
@@ -913,3 +918,110 @@ def test_cli_label_in_path(tmp_path, scan):
     assert finding["rule_ids"] == [PW]
     assert finding["locations"][0]["kind"] == "path"
     assert STRONG not in run.stdout + run.stderr + run.report
+
+
+# PR 4a: 直後の包みと JSON の文字列の中の JSON
+IMMEDIATE_POSITIVES = [
+    ("パスワード「{v}」で入れます", STRONG, "medium", PW),
+    ("初期パスワード（{v}）を入力", STRONG, "medium", PW),
+    ("パスワード({v})", STRONG, "medium", PW),
+]
+ESCAPED_POSITIVES = [
+    ('{{\\"password\\":\\"{v}\\"}}', STRONG, "high", PW),
+    ('\\"api_key\\": \\"{v}\\"', STRONG, "high", SECRET),
+    (
+        "{{" + "\\" * 3 + '"password' + "\\" * 3 + '":' + "\\" * 3 + '"{v}' + "\\" * 3 + '"}}',
+        STRONG,
+        "high",
+        PW,
+    ),
+    ('\\"password\\":\\"{v}\\"', STRONG + "\\" * 3 + '"' + STRONG2, "high", PW),
+]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize("template,value,conf,rule_id", IMMEDIATE_POSITIVES + ESCAPED_POSITIVES)
+def test_structure_label_forms(unit_of, where, template, value, conf, rule_id):
+    text = template.format(v=value)
+    found = label.detect(unit_of(text, where), LABELS)
+    start = text.index(value)
+    assert [(h.start, h.end, h.confidence, h.rule_ids) for h in found] == [
+        (start, start + len(value), conf, [rule_id])
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "パスワード（必須）",
+        "パスワード（8文字以上）",
+        "パスワード（PW）",
+        "password(name1)",
+        f"password({STRONG})",
+        f"DBPW「{STRONG}」",
+        f"パス「{STRONG}」",
+        f"パスワード「{STRONG} {STRONG2}」",
+        f"パスワード「{STRONG}",
+        "パスワード「https://example.com/abc12345」",
+    ],
+)
+def test_immediate_wrapper_negative(text):
+    assert label_values(text) == []
+
+
+@pytest.mark.parametrize(
+    "opening,closing",
+    [("『", "』"), ("【", "】"), ('"', '"'), ("'", "'"), ("`", "`"), ("（", "）")],
+)
+@pytest.mark.parametrize("value,conf", [(STRONG, "medium"), (WEAK, "low")])
+def test_immediate_wrapper_variations(opening, closing, value, conf):
+    assert [
+        (h.value, h.confidence)
+        for h in label.detect(text_unit(f"パスワード{opening}{value}{closing}"), LABELS)
+    ] == [(value, conf)]
+
+
+def test_immediate_note_still_uses_separator():
+    assert spans(text_unit(f"パスワード（半角）：{STRONG}")) == [(STRONG, "high", [PW])]
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 7])
+@pytest.mark.parametrize("quote", ['"', "'"])
+@pytest.mark.parametrize("word,conf", [("password", "high"), ("Cookie", "low")])
+def test_escaped_quotes_match_plain_confidence(count, quote, word, conf):
+    wrapper = "\\" * count + quote
+    text = f"{wrapper}{word}{wrapper}: {wrapper}{STRONG}{wrapper}"
+    assert [(h.value, h.confidence) for h in label.detect(text_unit(text), LABELS)] == [
+        (STRONG, conf)
+    ]
+
+
+def test_unclosed_escaped_quote_matches_plain_quote():
+    assert label_values('password: \\"' + STRONG) == [STRONG]
+
+
+@pytest.mark.parametrize("template,value,conf,rule_id", IMMEDIATE_POSITIVES + ESCAPED_POSITIVES)
+def test_new_label_forms_findings_json(tmp_path, scan, template, value, conf, rule_id):
+    (tmp_path / "a.txt").write_text(template.format(v=value), encoding="utf-8")
+    (finding,) = scan("a.txt").findings["findings"]
+    assert (finding["length"], finding["confidence"], finding["rule_ids"]) == (
+        len(value),
+        conf,
+        [rule_id],
+    )
+
+
+@pytest.mark.parametrize("word", ["password", "api_key", "Cookie"])
+@pytest.mark.parametrize(
+    "value", [STRONG, WEAK, "****", "<password>", "${PASSWORD}", "required", "2026-11-15", "別途"]
+)
+@pytest.mark.parametrize("count", [1, 3])
+def test_escaped_values_use_same_exclusions_as_plain(word, value, count):
+    wrapper = "\\" * count + '"'
+    plain = label.detect(text_unit(f'"{word}": "{value}"'), LABELS)
+    escaped = label.detect(
+        text_unit(f"{wrapper}{word}{wrapper}: {wrapper}{value}{wrapper}"), LABELS
+    )
+    assert [(h.value, h.confidence, h.rule_ids) for h in escaped] == [
+        (h.value, h.confidence, h.rule_ids) for h in plain
+    ]

@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from . import __version__
-from .detectors import Hit, known, label, table, url
+from .detectors import Hit, known, label, structure, table, url
 from .filters import MEETING_IGNORE, MEETING_REPORT, Policy, apply_policy, merge_hits
 from .mask import Masker
 from .report import (
@@ -327,13 +327,19 @@ def _err(message: str) -> None:
 
 
 def detect_unit(
-    unit: Unit, rules: list[Rule], labels: Labels, stats: LabelStats | None = None
+    unit: Unit,
+    rules: list[Rule],
+    labels: Labels,
+    stats: LabelStats | None = None,
+    *,
+    mask_only_hits: list[Hit] | None = None,
 ) -> list[Hit]:
-    """検査の単位に、文字列の検出器（既知形式、ラベルと値、URL、Markdown の表）をかける。
+    """既知形式、ラベルと値、URL、Markdown の表、構造と近接の検出器をかける。
 
     Markdown の表の見出しの行で、ラベルの語を値にしたラベルの検出（`| PW | Password |`）は捨てる。
-    表示するパス（kind が path）には、表の検出器をかけない。stats があれば、ラベルが当たった
-    箇所の結果を足す（取りこぼしの集計。表示するパスの単位は足さない）。
+    表示するパス（kind が path）には、表と構造・近接の検出器をかけない。
+    stats があれば、ラベルが当たった箇所の結果を足す（取りこぼしの集計）。
+    包含の守りで捨てた候補は mask_only_hits に足し、伏せる値の一覧へ渡す。
     """
     results = label.scan(unit, labels)
     label_hits = [r.hit for r in results if r.hit is not None]
@@ -343,11 +349,15 @@ def detect_unit(
     tables = table.detect_markdown(unit, labels)
     header_drops: set[int] = set()
     kept = table.drop_header_words(label_hits, tables, labels, header_drops)
+    flags = table.table_label_results(unit, results, header_drops, tables, labels)
+    structure_hits = structure.detect(unit, labels, results, table_labels=flags)
+    structure_hits = structure.drop_containing(
+        structure_hits, found + kept + tables.hits, results, mask_only_hits=mask_only_hits
+    )
     if stats is not None:
         # 表のラベルの欄（値は表の検出器が見る）は、集計で「値が無かった」と数えない
-        flags = table.table_label_results(unit, results, header_drops, tables, labels)
         stats.add(unit, results, flags)
-    return found + kept + tables.hits
+    return found + kept + tables.hits + structure_hits
 
 
 def _settle(found: list[Hit], policy: Policy, allowed_path: bool) -> list[Hit]:
@@ -366,12 +376,14 @@ def scan_entry(
     policy: Policy,
     stats: LabelStats | None = None,
 ) -> tuple[list[Hit], list[Hit]]:
-    """1 つのファイルを検査し、表示に使う検出と、まとめる前の検出（伏せる値の一覧に使う）を返す。
+    """1 つのファイルを検査し、表示に使う検出と、伏せる値の一覧を返す。
 
     CSV・TSV の 1 件、Excel の 1 行では、欄の検出と表の検出を Row を受け取ってからまとめる（同じ欄の
     同じ値を、ラベルと表の両方が拾ったときに 1 つにまとめるため）。許可リストのパスに当たる
     ファイルも検査し、検出は伏せる値の一覧にだけ入れる。stats があれば、ラベルが当たった箇所の
     結果を足す（許可リストのパスに当たるファイルは、検出を出さないので足さない）。
+    包含の守りで捨てた候補も raw_hits に残す。行の確定や RESET によって表示用の検出を
+    捨てるときも、伏せる値の一覧は消さない。
     """
     allowed_path = path_matches(policy.allow_paths, entry.display, entry.rel)
     hits: list[Hit] = []
@@ -392,7 +404,7 @@ def scan_entry(
             pending.extend(table.detect_row(item, labels))
         else:
             assert isinstance(item, Unit)
-            found = detect_unit(item, rules, labels, file_stats)
+            found = detect_unit(item, rules, labels, file_stats, mask_only_hits=raw_hits)
             if item.is_row_cell:
                 pending.extend(found)
             else:
@@ -431,7 +443,7 @@ def run_scan(args: argparse.Namespace) -> int:
 
     # hits は重なりをまとめ、会議のパスコードの扱いと許可リストをかけた後の検出（表示・件数・
     # 番号付けに使う）。raw_hits はまとめる前の検出で、他の検出に含まれてまとめられた値と、
-    # 許可リストなどで消した値も、伏せる値の一覧に入れるために使う
+    # 包含の守りや許可リストで消した候補も、伏せる値の一覧に入れるために使う
     hits: list[Hit] = []
     raw_hits: list[Hit] = []
     rels: dict[str, str] = {}
@@ -448,7 +460,7 @@ def run_scan(args: argparse.Namespace) -> int:
     # 表示するパスも検査の単位にする（5.1）
     for record in records:
         path_unit = Unit(record.path, record.path, "path")
-        found = detect_unit(path_unit, rules, labels)
+        found = detect_unit(path_unit, rules, labels, mask_only_hits=raw_hits)
         raw_hits.extend(found)
         allowed_path = path_matches(policy.allow_paths, record.path, rels.get(record.path))
         hits.extend(_settle(found, policy, allowed_path))
