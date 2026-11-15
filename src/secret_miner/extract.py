@@ -102,6 +102,13 @@ _RUN_RE = _run_re("")
 _WRAPPED_RUN_RE = {closer: _run_re(closer) for closer in {*WRAPPERS.values(), "*"}}
 _SPACES_RE = re.compile(r"[ \t\u00a0]{0,64}")
 _LINE_BREAKS = "\r\n\u2028\u2029"
+_ESCAPED_QUOTE_RE = re.compile(r"\\{1,4096}[\"']")
+
+
+def escaped_quote_end(norm: str, pos: int) -> int | None:
+    """バックスラッシュを伴う引用符の直後。包みでなければ None。"""
+    match = _ESCAPED_QUOTE_RE.match(norm, pos)
+    return match.end() if match is not None else None
 
 
 @dataclass(frozen=True)
@@ -161,7 +168,9 @@ def _followed(norm: str, end: int, particles: bool) -> bool:
 def extract_value(norm: str, text: str, pos: int, *, particles: bool) -> Extracted:
     """pos から始まる値を切り出す（6.3 の 1〜6）。
 
-    1. 値を包む記号（「」、『』、引用符、バッククォート、`**`、括弧、【】）を外す
+    1. 値を包む記号（「」、『』、引用符、バッククォート、`**`、括弧、【】）を外す。
+       バックスラッシュ付きの引用符は、同数のバックスラッシュが前にある最初の同じ引用符までを
+       包みとし、値のエスケープは戻さない
     2. 包みを外した先頭が日本語の文字なら、値は無いとする（MENTION）。伏せ字の記号（`●` など）
        なら、伏せ字とする（MASKED）
     3. 空白でない ASCII の文字の並びを値とし、日本語の文字か空白で切る
@@ -174,7 +183,13 @@ def extract_value(norm: str, text: str, pos: int, *, particles: bool) -> Extract
         return Extracted(pos, pos, Reason.NO_VALUE)
     start = pos
     closer = None
-    if norm.startswith("**", start) and not norm.startswith("***", start):
+    escaped_end = escaped_quote_end(norm, start)
+    escape_count = 0
+    if escaped_end is not None:
+        escape_count = escaped_end - start - 1
+        closer = norm[escaped_end - 1]
+        start = escaped_end
+    elif norm.startswith("**", start) and not norm.startswith("***", start):
         closer = "**"
         start += 2
     elif norm[start] in WRAPPERS:
@@ -194,7 +209,7 @@ def extract_value(norm: str, text: str, pos: int, *, particles: bool) -> Extract
             return Extracted(start, end, Reason.MASKED)
         return Extracted(start, start, Reason.MENTION)
 
-    if closer is None:
+    if escape_count or closer is None:
         run_re = _RUN_RE
     else:
         run_re = _WRAPPED_RUN_RE["*" if closer == "**" else closer]
@@ -203,11 +218,21 @@ def extract_value(norm: str, text: str, pos: int, *, particles: bool) -> Extract
         # 先頭が `key=value` の切れ目（`&x=` など）
         return Extracted(start, start, Reason.NO_VALUE)
     end = match.end()
+    if escape_count:
+        # 各引用符の直前の連続するバックスラッシュを数える。開きと同数の最初の閉じだけを使う。
+        slashes = 0
+        for at in range(start, end):
+            char = norm[at]
+            if char == closer and slashes == escape_count:
+                end = at - escape_count
+                break
+            slashes = slashes + 1 if char == "\\" else 0
     if end - start > MAX_VALUE:
         return Extracted(start, end, Reason.TOO_LONG)
     if is_masked(norm[start:end]):
         return Extracted(start, end, Reason.MASKED)
-    wrapped = closer is not None and norm.startswith(closer, end)
+    closing = "\\" * escape_count + closer if escape_count else closer
+    wrapped = closing is not None and norm.startswith(closing, end)
     closed_wrapper = wrapped and closer != "**"
     if not wrapped:
         end = _strip_tail(norm, text, start, end)

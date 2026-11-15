@@ -1,8 +1,9 @@
 """所要時間の試験（12.2）。PR 2 の受け入れ基準 4、PR 3a の受け入れ基準 4、PR 3b の所要時間の試験と、
 検出した値の数に対する書き出しの所要時間。
 
-すべての検出器（既知形式、ラベルと値、URL、表）をかけて、改行の無い 100 万字の CSV の欄（英数字と
-記号が混ざり、規則の前置きのキーワード、ラベルの語と区切り記号、URL、表の区切りの `|` を含むもの）の
+すべての検出器（既知形式、ラベルと値、URL、表、構造と近接）をかけて、改行の無い 100 万字の
+CSV の欄（英数字と記号が混ざり、規則の前置きのキーワード、ラベルの語と区切り記号、URL、
+表の区切りの `|` を含むもの）の
 所要時間が、10 万字のときの 10 倍程度に収まる（式によって急に遅くならない）ことを確かめる。時間の
 揺れで不安定にならないよう、比の上限は 15 倍にし、何回か測った最短の時間で比べる。PR 3c からは、
 取りこぼしの集計（ラベルの結果の写しを集め、伏せてから型を作るところまで）も時間に含める。
@@ -15,6 +16,7 @@ import json
 import random
 import time
 
+import pytest
 from fakes import FakeFactory
 
 from secret_miner import cli
@@ -367,3 +369,64 @@ def test_xlsx_streaming_memory_and_time(tmp_path):
     elapsed = time.perf_counter() - started
     assert record.status == "scanned" and not hits and not raw
     print(f"Excel 文字列を含む 10 万行（表の検出まで）: {elapsed:.3f} 秒")
+
+
+# PR 4a: 近接の語・ラベルが密に並ぶ行でも、語の数と行の長さの積で遅くならない。
+@pytest.mark.parametrize(
+    "piece",
+    [
+        "認証 alice / ",
+        "ログイン情報 ID:alice PW: ",
+        "PW ",
+        "PW パスワード ",
+        '認証 \\"password\\":\\"',
+    ],
+)
+def test_dense_structure_words_scale_linearly(tmp_path, piece):
+    from secret_miner.detectors import structure
+
+    value = FakeFactory(421).mixed(12)
+    seed = piece + value + " "
+    big = (seed * (1_000_000 // len(seed) + 1))[:1_000_000]
+    small_unit = csv_field(tmp_path, "small.csv", big[:100_000])
+    big_unit = csv_field(tmp_path, "big.csv", big)
+
+    def measure(unit, repeats):
+        best = float("inf")
+        for _ in range(repeats):
+            started = time.perf_counter()
+            results = label.scan(unit, LABELS)
+            structure.detect(unit, LABELS, results)
+            best = min(best, time.perf_counter() - started)
+        return best
+
+    # 語を大量に置く経路を通したうえで、100 万字と 10 万字の比を測る。
+    small = measure(small_unit, 3)
+    big_time = measure(big_unit, 2)
+    assert big_time <= small * RATIO_LIMIT, (small, big_time)
+
+
+def test_text_without_structure_clues_is_cheaper_than_label_scan():
+    """語もラベルも無い 60 万行では、構造の検出がラベル走査の 3/4 以下に収まる。"""
+    from secret_miner.detectors import structure
+
+    line = "2026-11-15 01:00:00 INFO request handled path=/api/v1/items status=200 took=12ms\n"
+    unit = Unit(line * 600_000, "log.txt", "text")
+    # 語の照合器の初期化と単位の正規化は、どちらの計測にも含めない。
+    warmup = Unit(line, "warmup.txt", "text")
+    assert label.scan(warmup, LABELS) == []
+    assert structure.detect(warmup, LABELS, []) == []
+
+    def measure(scan):
+        best = float("inf")
+        for _ in range(3):
+            started = time.perf_counter()
+            found = scan()
+            best = min(best, time.perf_counter() - started)
+            assert found == []
+        return best
+
+    label_time = measure(lambda: label.scan(unit, LABELS))
+    structure_time = measure(lambda: structure.detect(unit, LABELS, []))
+    print(f"手がかりの無い 60 万行: ラベル {label_time:.3f} 秒 / 構造 {structure_time:.3f} 秒")
+    assert structure_time <= label_time * 0.75, (label_time, structure_time)

@@ -427,7 +427,17 @@ def _run_lines(tmp_path, cases: list[LineCase]) -> Results:
 
 def test_label_variants(tmp_path):
     """ラベルと値の正例（PR 3a）のすべての変形を検出する。"""
-    results = _run_lines(tmp_path, _line_cases(LABEL_POSITIVES, url=False))
+    cases = _line_cases(LABEL_POSITIVES, url=False)
+    results = _run_lines(tmp_path, [c for c in cases if not c.form.startswith("ID/PW")])
+    # ID/PW は同じ値の区間に、近接の根拠も加わる。
+    for case in (c for c in cases if c.form.startswith("ID/PW")):
+        row = results.setdefault(case.form, {})
+        for variant in VARIANTS:
+            doc, value = line_variant(case, variant)
+            ids = (case.rule_id,) if variant == DESU else (case.rule_id, "proximity-password")
+            row[variant] = [
+                detected(scan_doc(tmp_path, doc), [Expect(value, case.confidence, ids)])
+            ]
     check_all("ラベルと値", results)
 
 
@@ -531,3 +541,31 @@ def test_phrase_length_out_of_bounds(tmp_path, label_word, length, boundary, whe
     phrase = _phrase(length, f"{label_word}{length}{boundary}")
     text = f"{label_word}：{phrase}{BOUNDARIES[boundary]}"
     assert _phrase_hits(tmp_path, text, where) == []
+
+
+# PR 4a の形は、文末や包みを追加すると条件が変わるので、指定の 6 変形だけを使う。
+def test_structure_variants(tmp_path):
+    from test_label import ESCAPED_POSITIVES, IMMEDIATE_POSITIVES
+    from test_structure import POSITIVES as STRUCTURE_POSITIVES
+
+    positives = STRUCTURE_POSITIVES + IMMEDIATE_POSITIVES + ESCAPED_POSITIVES
+    variants = [ORIGINAL, FULLWIDTH, NBSP_NAME, CRLF, CP932, IN_CSV, IN_XLSX]
+    results: Results = {}
+    for case in _line_cases(positives, url=False):
+        row = results.setdefault(case.form, {})
+        for variant in variants:
+            # NBSP は既存の空白を置き換える。空白の無い形は、構造を保って行頭に置く。
+            if variant == NBSP_NAME:
+                line = case.line.replace(" ", NBSP).replace("　", NBSP)
+                if line == case.line:
+                    line = NBSP + line
+                doc, value = _text_doc(line), case.value
+            elif variant == CRLF:
+                doc, value = _text_doc(case.line.replace("\n", "\r\n"), "\r\n"), case.value
+            else:
+                doc, value = line_variant(case, variant)
+            found = scan_doc(tmp_path, doc)
+            cell = row.setdefault(variant, [])
+            assert isinstance(cell, list)
+            cell.append(detected(found, [Expect(value, case.confidence, (case.rule_id,))]))
+    check_all("構造と近接・直後の包み・JSON の文字列の中の JSON", results)
