@@ -120,6 +120,7 @@ def test_output_files_stdout_and_json_schema(tmp_path, scan):
         "files",
         "warnings",
         "label_stats",
+        "review",
     ]
     finding = run.findings["findings"][0]
     assert list(finding) == [
@@ -159,11 +160,12 @@ def test_sections_counts_and_breakdowns_match_json(tmp_path, scan):
     assert [s.attrs["id"] for s in root.all("section")] == [
         "summary",
         "findings",
+        "review",
         "files",
         "stats",
         "limits",
     ]
-    assert "見落としの確認" not in run.report
+    assert "見落としの確認" in section(root, "review").text
     summary = section(root, "summary")
     tiles = summary.all(cls="tile")
     doc = run.findings

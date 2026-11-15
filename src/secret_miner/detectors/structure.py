@@ -42,7 +42,8 @@ _RUN = re.compile(r"[!-~]{1,4097}")
 
 
 @lru_cache(maxsize=8)
-def _patterns(labels: Labels) -> tuple[re.Pattern, re.Pattern]:
+def patterns(labels: Labels) -> tuple[re.Pattern, re.Pattern]:
+    """近接の語と表の見出しの照合器。見落としの確認も同じ語の見分け方を使う。"""
     return tuple(
         re.compile(
             label._trie_pattern(label._variants(words)) if words else "(?!)",
@@ -64,7 +65,7 @@ def _bounded_word(norm: str, start: int, end: int) -> bool:
     )
 
 
-def _proximity_word(norm: str, start: int, end: int) -> bool:
+def proximity_word(norm: str, start: int, end: int) -> bool:
     """英字の近接の語は、ID や値をつなぐ記号に接していないときだけ使う。"""
     for edge, neighbor in (
         (norm[start], norm[start - 1] if start else ""),
@@ -261,9 +262,9 @@ def detect(
     if unit.kind == "path":
         return []
     norm = unit.norm
-    proximity, headers = _patterns(labels)
+    proximity, headers = patterns(labels)
     proximity_spans = [
-        match.span() for match in proximity.finditer(norm) if _proximity_word(norm, *match.span())
+        match.span() for match in proximity.finditer(norm) if proximity_word(norm, *match.span())
     ]
     nextline_results = [
         result

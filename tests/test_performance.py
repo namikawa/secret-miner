@@ -430,3 +430,41 @@ def test_text_without_structure_clues_is_cheaper_than_label_scan():
     structure_time = measure(lambda: structure.detect(unit, LABELS, []))
     print(f"手がかりの無い 60 万行: ラベル {label_time:.3f} 秒 / 構造 {structure_time:.3f} 秒")
     assert structure_time <= label_time * 0.75, (label_time, structure_time)
+
+
+@pytest.mark.parametrize(
+    "piece", ["パスワードを {v} に変更しました ", 'connect("db01","{v}")#password;']
+)
+def test_review_including_selection_scales_linearly(piece):
+    """候補の探索・選択・文脈の作成を含め、100 万字が 10 万字の 15 倍以内に収まる。"""
+    from secret_miner.filters import Policy
+    from secret_miner.review import Review
+
+    value = FakeFactory(491).mixed(14)
+    seed = piece.format(v=value)
+    big = (seed * (1_000_000 // len(seed) + 1))[:1_000_000]
+
+    def measure(text, repeats):
+        unit = Unit(text, "a.txt", "text")
+        best = float("inf")
+        for _ in range(repeats):
+            review = Review()
+            results = []
+            mask_only = []
+            started = time.perf_counter()
+            found = cli.detect_unit(
+                unit, RULES, LABELS, mask_only_hits=mask_only, review_results=results
+            )
+            review.add(unit, results, LABELS, found + mask_only, Policy())
+            masker = Masker(
+                found, LABELS.all_words, mask_only, extra_values=review.selected_values()
+            )
+            summary = review.summarize(masker)
+            best = min(best, time.perf_counter() - started)
+            assert summary.kinds[0].count > 1000
+            assert len(summary.kinds[0].items) == 20
+        return best
+
+    small = measure(big[:100_000], 3)
+    large = measure(big, 2)
+    assert large <= small * RATIO_LIMIT, (small, large)

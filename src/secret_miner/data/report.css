@@ -100,6 +100,7 @@ table.grid { background: var(--panel); border: 1px solid var(--line); font-size:
 table.grid th { background: #eaeef3; text-align: left; padding: 6px 10px; font-weight: 600; white-space: nowrap; }
 table.grid td { padding: 6px 10px; border-top: 1px solid var(--line); vertical-align: top; }
 table.grid .ctx { border: 0; padding: 0; background: none; }
+table.grid td.mono { white-space: nowrap; }
 .group { margin: 14px 0 6px; font-weight: 700; }
 .group small { font-weight: 400; color: var(--muted); margin-left: 8px; }
 .st { display: inline-block; padding: 0 8px; border-radius: 6px; font-size: .88rem; border: 1px solid; white-space: nowrap; }
