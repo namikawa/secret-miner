@@ -4,12 +4,15 @@
 標準出力、標準エラー）から、埋めた値の、見せてよい接頭辞を除く 4 文字以上の断片を探し、
 0 件であることを確かめる。4 文字の断片が無ければ、それより長い断片も無い。形式の決まった
 部分（`webhooks/` など、試験用の値の型の文字どおりの部分）の断片は、秘密ではないので除く。
+実行日時（出力先のディレクトリの名前と、レポートの実行日時）は、このツールが作る文字列で
+入力から来ないので、探す前に除く（実行した時刻によって、埋めた値の断片と偶然に重なるため）。
 """
 
 from __future__ import annotations
 
 import csv
 import json
+import re
 
 import pytest
 from fakes import Fake, FakeFactory, fragments, fullwidth
@@ -46,10 +49,19 @@ def format_fragments() -> set[str]:
     return out
 
 
+# 出力先のディレクトリの名前（20261116-002324、同じ秒なら -2 など）と、
+# レポートの実行日時（2026-11-16 00:23:24、JSON は 2026-11-16T00:23:24）
+_RUN_TIME = re.compile(r"\d{8}-\d{6}(?:-\d+)?|\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}")
+
+
+def without_run_time(text: str) -> str:
+    return _RUN_TIME.sub("", text)
+
+
 def assert_no_fragments(
     planted: list[tuple[str, int]], outputs: dict[str, str], ignore: set[str] = frozenset()
 ) -> None:
-    outputs = dict(outputs)
+    outputs = {name: without_run_time(text) for name, text in outputs.items()}
     for name, text in list(outputs.items()):
         if text.startswith("<!doctype html>"):
             outputs[name + "(text)"] = html_text(text)
@@ -68,6 +80,21 @@ def assert_no_fragments(
             if found:
                 leaks.append((name, sorted(found)[:3]))
     assert leaks == []
+
+
+def test_run_time_is_not_taken_as_a_fragment():
+    """実行日時の数字が、埋めた値の断片と重なっても漏れとみなさない。本物の漏れは見逃さない。"""
+    f = FakeFactory(seed=12)
+    head, tail = f.mixed(6), f.mixed(6)
+    planted = [(head + "2324" + tail, 0)]
+    times = {
+        "stdout": "レポート: out/20261116-002324-2/report.html",
+        "report.html": "<!doctype html><title>2026-11-16 00:23:24</title>",
+        "findings.json": '{"started_at": "2026-11-16T00:23:24"}',
+    }
+    assert_no_fragments(planted, times)
+    with pytest.raises(AssertionError):
+        assert_no_fragments(planted, {"stdout": f"レポート: out/20261116-002324/{head}.html"})
 
 
 def build_dataset(root, f: FakeFactory) -> list[tuple[str, int]]:
