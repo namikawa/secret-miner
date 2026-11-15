@@ -107,13 +107,15 @@ def _excluded_element(value: str) -> bool:
     return False
 
 
-def candidates(
-    unit: Unit, results: list[label.LabelResult], labels: Labels, hits: list[Hit], policy: Policy
-) -> Iterator[tuple[str, int, int]]:
-    """語のある行と次の行だけを、一度ずつ走査する。値は元の単位の区間で返す。"""
-    if unit.kind == "path":
-        return
-    norm = unit.norm
+def url_intervals(norm: str) -> _Intervals:
+    """単位の写しの中の URL の区間の索引。"""
+    return _Intervals(url_spans(norm) if "://" in norm else [])
+
+
+def word_spans(
+    norm: str, results: list[label.LabelResult], labels: Labels, urls: _Intervals
+) -> list[tuple[int, int, str]]:
+    """認証を示す語（ラベルの結果のすべてと近接の語）の区間と種類。URL の中の語は除く。"""
     proximity, _ = structure.patterns(labels)
     words = [(r.start, r.end, "secret" if r.secret else "password") for r in results]
     words.extend(
@@ -121,18 +123,82 @@ def candidates(
         for m in proximity.finditer(norm)
         if structure.proximity_word(norm, *m.span())
     )
-    if not words:
-        return
-    urls = _Intervals(url_spans(norm) if "://" in norm else [])
-    words = [(s, e, k) for s, e, k in words if not urls.overlaps(s, e)]
-    if not words:
-        return
+    return [(s, e, k) for s, e, k in words if not urls.overlaps(s, e)]
+
+
+def line_bounds(norm: str) -> tuple[list[int], list[int]]:
+    """行の始まりと終わりの位置（改行は `\\r\\n`・`\\r`・`\\n`・U+2028・U+2029）。"""
     starts = [0]
     ends = []
     for match in _BREAK.finditer(norm):
         ends.append(match.start())
         starts.append(match.end())
     ends.append(len(norm))
+    return starts, ends
+
+
+class Splitter:
+    """ASCII の並びを要素と区切り（ラベルの語の区間を含む）で分け、端の記号を外した区間を返す。"""
+
+    def __init__(self, norm: str, results: list[label.LabelResult]) -> None:
+        self.norm = norm
+        # ラベルの語の区間も分割する。各並びにつき重なる語だけを見る。
+        self.label_spans = sorted((r.start, r.end) for r in results)
+        self.label_starts = [s for s, _ in self.label_spans]
+        self.label_ends = [e for _, e in self.label_spans]
+
+    def pieces(self, start: int, end: int) -> Iterator[tuple[int, int]]:
+        """[start, end) の中の切り出した値の区間（空のこともある）を、位置の順に返す。"""
+        norm = self.norm
+        for run in _RUN.finditer(norm, start, end):
+            for element in _ELEMENT.finditer(norm, run.start(), run.end()):
+                if _excluded_element(element.group()):
+                    continue
+                rs, re_ = element.span()
+                cuts = [(m.start(), m.end()) for m in _SPLIT.finditer(norm, rs, re_)]
+                lo = bisect.bisect_right(self.label_ends, rs)
+                hi = bisect.bisect_left(self.label_starts, re_)
+                cuts.extend((max(rs, s), min(re_, e)) for s, e in self.label_spans[lo:hi])
+                pos = rs
+                for cs, ce in sorted(cuts) + [(re_, re_)]:
+                    if cs > pos:
+                        piece = norm[pos:cs]
+                        if not _excluded(piece):
+                            vs, ve = pos, cs
+                            while vs < ve and _EDGE.fullmatch(norm[vs]):
+                                vs += 1
+                            while ve > vs and _EDGE.fullmatch(norm[ve - 1]):
+                                ve -= 1
+                            yield vs, ve
+                    pos = max(pos, ce)
+
+
+def is_candidate_value(value: str) -> bool:
+    """見落としの確認の値の条件（位置によらないもの）。"""
+    return bool(
+        8 <= len(value) <= 64
+        and _ALPHA.search(value)
+        and _DIGIT.search(value)
+        and values.is_detect_like(value)
+        and values.discard_reason(value, secret=False, password=True) is None
+        and not is_uuid(value)
+    )
+
+
+def candidates(
+    unit: Unit, results: list[label.LabelResult], labels: Labels, hits: list[Hit], policy: Policy
+) -> Iterator[tuple[str, int, int]]:
+    """語のある行と次の行だけを、一度ずつ走査する。値は元の単位の区間で返す。"""
+    if unit.kind == "path":
+        return
+    norm = unit.norm
+    if not results and not structure.patterns(labels)[0].search(norm):
+        return
+    urls = url_intervals(norm)
+    words = word_spans(norm, results, labels, urls)
+    if not words:
+        return
+    starts, ends = line_bounds(norm)
     kinds: dict[int, str] = {}
     for start, end, kind in words:
         li = bisect.bisect_right(starts, start) - 1
@@ -143,46 +209,18 @@ def candidates(
                 old = kinds.get(index)
                 if old is None or KINDS.index(kind) < KINDS.index(old):
                     kinds[index] = kind
-    # ラベルの語の区間も分割する。各並びにつき重なる語だけを見る。
-    label_spans = sorted((r.start, r.end) for r in results)
-    label_starts = [s for s, _ in label_spans]
-    label_ends = [e for _, e in label_spans]
+    splitter = Splitter(norm, results)
     excluded = _Intervals((h.start, h.end) for h in hits if h.unit is unit)
     for li, kind in sorted(kinds.items()):
-        for run in _RUN.finditer(norm, starts[li], ends[li]):
-            for element in _ELEMENT.finditer(norm, run.start(), run.end()):
-                if _excluded_element(element.group()):
-                    continue
-                rs, re_ = element.span()
-                cuts = [(m.start(), m.end()) for m in _SPLIT.finditer(norm, rs, re_)]
-                lo = bisect.bisect_right(label_ends, rs)
-                hi = bisect.bisect_left(label_starts, re_)
-                cuts.extend((max(rs, s), min(re_, e)) for s, e in label_spans[lo:hi])
-                pos = rs
-                for cs, ce in sorted(cuts) + [(re_, re_)]:
-                    if cs > pos:
-                        piece = norm[pos:cs]
-                        if not _excluded(piece):
-                            start, end = pos, cs
-                            while start < end and _EDGE.fullmatch(norm[start]):
-                                start += 1
-                            while end > start and _EDGE.fullmatch(norm[end - 1]):
-                                end -= 1
-                            value = norm[start:end]
-                            if (
-                                8 <= len(value) <= 64
-                                and _ALPHA.search(value)
-                                and _DIGIT.search(value)
-                                and values.is_detect_like(value)
-                                and values.discard_reason(value, secret=False, password=True)
-                                is None
-                                and not is_uuid(value)
-                                and not urls.overlaps(start, end)
-                                and not excluded.overlaps(start, end)
-                                and not policy.allowed_value(value)
-                            ):
-                                yield kind, start, end
-                    pos = max(pos, ce)
+        for start, end in splitter.pieces(starts[li], ends[li]):
+            value = norm[start:end]
+            if (
+                is_candidate_value(value)
+                and not urls.overlaps(start, end)
+                and not excluded.overlaps(start, end)
+                and not policy.allowed_value(value)
+            ):
+                yield kind, start, end
 
 
 @dataclass(frozen=True)
