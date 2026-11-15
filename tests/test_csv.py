@@ -266,7 +266,7 @@ def test_same_value_in_multiple_csv_files_is_one_finding(tmp_path, scan):
     (finding,) = run.findings["findings"]
     paths = [loc["path"] for loc in finding["locations"]]
     assert paths == ["a.csv", "d/b.csv", "d/c.txt"]
-    assert "ほか 2 か所" in run.report
+    assert "ほかの場所（2 か所）" in run.report
 
 
 def test_input_order_does_not_change_counts(tmp_path, scan):

@@ -86,6 +86,8 @@ class Rule:
     # 既知形式の規則（同梱の known.toml と利用者の規則ファイルの規則）か。ラベル・URL・表の
     # 検出器の規則は偽にする。同じ位置のまとめで、表示に使う規則を選ぶのに使う（6.8）
     known_format: bool = True
+    # 利用者の規則の表示名・種類・ID は、入力由来の文字列として伏せる
+    user_defined: bool = False
 
     def ignored(self, value: str) -> bool:
         """値が ignore_values のどれかに当たれば True。"""
@@ -386,7 +388,7 @@ def load_user_rules(
         file_rules: list[Rule] = []
         if "rules" in doc:
             try:
-                file_rules = parse_rules(doc)
+                file_rules = [replace(rule, user_defined=True) for rule in parse_rules(doc)]
             except RuleFileError as exc:
                 raise RuleFileError(f"{where}: {exc}") from None
         for rule in file_rules:

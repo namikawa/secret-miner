@@ -64,7 +64,7 @@ def test_exit_2_takes_priority_over_findings(tmp_path, scan):
     run = scan("a.txt", "b.txt")
     assert run.code == 2
     assert run.findings["exit_code"] == 2
-    assert "- 終了コード: 2" in run.report
+    assert "終了コード 2" in run.report
 
 
 def test_exit_2_when_no_file_inspected(tmp_path, scan):

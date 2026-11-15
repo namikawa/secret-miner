@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import random
 from dataclasses import dataclass
+from importlib import resources
 
 from secret_miner.rules import Rule, parse_example
 
@@ -40,6 +41,13 @@ class Fake:
     show_prefix: int
 
 
+# CSS の色や決まった語と重なる断片を、漏れとして誤認しない値を作る。
+_REPORT_CSS = (
+    resources.files("secret_miner").joinpath("data/report.css").read_text(encoding="utf-8")
+)
+_CSS_FRAGMENTS = {_REPORT_CSS[i : i + 4] for i in range(len(_REPORT_CSS) - 3)}
+
+
 class FakeFactory:
     def __init__(self, seed: int = 20261113) -> None:
         self.rng = random.Random(seed)
@@ -50,13 +58,16 @@ class FakeFactory:
     def chars(self, kind: str, n: int) -> str:
         """試験用の値の型の 1 つの部分（`{種類:長さ}`）を作る。"""
         cycle, symbols = _EXAMPLE_CYCLES[kind]
-        out = []
-        for i in range(n):
-            if symbols and 0 < i < n - 1 and i % 7 == 3:
-                out.append(symbols[(i // 7) % len(symbols)])
-            else:
-                out.append(self.rng.choice(cycle[i % len(cycle)]))
-        return "".join(out)
+        while True:
+            out = []
+            for i in range(n):
+                if symbols and 0 < i < n - 1 and i % 7 == 3:
+                    out.append(symbols[(i // 7) % len(symbols)])
+                else:
+                    out.append(self.rng.choice(cycle[i % len(cycle)]))
+            value = "".join(out)
+            if not any(value[i : i + 4] in _CSS_FRAGMENTS for i in range(len(value) - 3)):
+                return value
 
     def example(self, example: str) -> str:
         """試験用の値の型から文字列を作る（例: `ghp_{alnum:36}`）。"""

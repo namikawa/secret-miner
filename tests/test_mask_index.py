@@ -14,7 +14,7 @@ import re
 import string
 
 import pytest
-from fakes import fullwidth
+from fakes import FakeFactory, fragments, fullwidth
 
 from secret_miner.detectors import Hit
 from secret_miner.mask import CONTEXT_WIDTH, Masker, _merge, literal, mask_run
@@ -129,6 +129,22 @@ class NaiveMasker(Masker):
 
 def _rule(show_prefix: int) -> Rule:
     return Rule(f"r{show_prefix}", "r", "x", "high", ("x",), re.compile("x"), 0, show_prefix)
+
+
+@pytest.mark.parametrize("separator", ["\r\n", "\n", "\t", "\x01"])
+def test_literal_value_hides_prefix_without_leaking_secret_fragments(separator):
+    prefix = separator.join(["AA", "BB", "CC", "DD", ""])
+    secret = FakeFactory().mixed(14)
+    value = prefix + secret
+    unit = Unit(value, "x.txt", "text")
+    hit = Hit(unit, 0, len(value), _rule(len(prefix)), "high", ["r"])
+    masker = Masker([hit], frozenset())
+
+    masked = masker.mask_text(literal("資料/" + value))
+    assert masked == "資料/" + masker.mask_value(literal(value), 0)
+    assert not fragments(value[len(prefix) :]) & fragments(masked)
+    # 元の形の値では、指定された接頭辞を引き続き見せる。
+    assert masker.mask_text(value) == f"{prefix}…（{len(value)} 文字）"
 
 
 # 値どうしが重なり、含み合うよう、少ない文字から作る
@@ -258,11 +274,8 @@ def test_context_in_long_runs_gives_the_same_result(seed):
         assert fast.context(hit.unit, hit) == naive.context(hit.unit, hit)
 
 
-def test_extra_hits_only_add_values_to_hide():
-    """extra_hits の値は伏せる値の一覧にだけ入る。
-
-    表示（見せる接頭辞、文脈の伏せ字）は hits で決まる。
-    """
+def test_extra_hits_keep_display_priority_and_hide_contained_values():
+    """extra_hits の値と区間も伏せる。同じ区間の表示用の検出があれば、その表示を優先する。"""
     inner = "AbCdEf234567"
     outer_value = "zz" + inner + "yy"
     text = f"値 {outer_value} です"

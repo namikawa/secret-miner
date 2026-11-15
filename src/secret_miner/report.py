@@ -1,20 +1,23 @@
-"""同じ値のまとめ（7.3）、場所の示し方（7.2）、report.md と findings.json（8 章）、
+"""同じ値のまとめ（7.3）、場所の示し方（7.2）、report.html と findings.json（8 章）、
 取りこぼしの集計の表示（12.1）。
 
-値の平文と、値から作ったハッシュは、どの出力にも書かない。出力する文字列は、すべて
-Masker を通してから書く。
+値の平文と、値から作ったハッシュは、どの出力にも書かない。入力由来の文字列は Masker を
+通し、文脈は区間の並びとして保持する。
 """
 
 from __future__ import annotations
 
+import html
 import json
 import os
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
+from importlib import resources
 
 from . import __version__
 from .detectors import Hit
-from .mask import Masker, literal
+from .mask import ContextPart, Masker, context_text, literal
 from .rules import CONFIDENCE_LABEL, CONFIDENCE_RANK, Rule
 from .sources import FileRecord, Location
 from .stats import (
@@ -85,7 +88,11 @@ class Place:
     location: Location
     confidence: str
     rule_ids: list[str]
-    context: str
+    context_parts: list[ContextPart]
+
+    @property
+    def context(self) -> str:
+        return context_text(self.context_parts)
 
 
 @dataclass
@@ -117,9 +124,9 @@ def group_findings(hits: list[Hit], masker: Masker) -> list[Finding]:
             location=hit.unit.location(hit.start),
             confidence=hit.confidence,
             rule_ids=list(hit.rule_ids),
-            context=row_context(hit, masker)
+            context_parts=row_context_parts(hit, masker)
             if hit.row is not None
-            else masker.context(hit.unit, hit),
+            else masker.context_parts(hit.unit, hit),
         )
         groups.setdefault(hit.value, []).append((place, hit))
 
@@ -127,11 +134,7 @@ def group_findings(hits: list[Hit], masker: Masker) -> list[Finding]:
     for value, members in groups.items():
         members.sort(key=lambda m: m[0].location.sort_key())
         top_place, top_hit = max(members, key=lambda m: CONFIDENCE_RANK[m[0].confidence])
-        rule_ids: list[str] = []
-        for place, _ in members:
-            for rid in place.rule_ids:
-                if rid not in rule_ids:
-                    rule_ids.append(rid)
+        rule_ids = list(dict.fromkeys(rid for place, _ in members for rid in place.rule_ids))
         findings.append(
             Finding(
                 number=0,
@@ -173,10 +176,14 @@ def column_name(location: Location, masker: Masker) -> str | None:
         and all(c.isalpha() or c in _COLUMN_NAME_SYMBOLS for c in name)
         and masker.mask_text(name) == name
     )
-    return name if ok else None
+    return _input_text(name, masker) if ok else None
 
 
 def row_context(hit: Hit, masker: Masker) -> str:
+    return context_text(row_context_parts(hit, masker))
+
+
+def row_context_parts(hit: Hit, masker: Masker) -> list[ContextPart]:
     """CSV・TSV・Excel の表の検出の前後の文脈。
 
     同じ行の欄を左から「<列名>: <欄の文脈>」の形で並べる。
@@ -187,16 +194,16 @@ def row_context(hit: Hit, masker: Masker) -> str:
     """
     row = hit.row
     assert row is not None
-    parts: list[str] = []
+    parts: list[list[ContextPart]] = []
     hit_index: int | None = None
     for cell in row.cells:
         if cell is None or not cell.text.strip():
             continue
         if cell is hit.unit:
-            content = masker.context(cell, hit)
+            content = masker.context_parts(cell, hit)
             hit_index = len(parts)
         else:
-            content = masker.excerpt(cell, 0, min(len(cell.text), ROW_CELL_WIDTH))
+            content = masker.excerpt_parts(cell, 0, min(len(cell.text), ROW_CELL_WIDTH))
         name = column_name(cell.location(0), masker)
         label = (
             name
@@ -207,29 +214,32 @@ def row_context(hit: Hit, masker: Masker) -> str:
                 else f"{cell.column_index} 列目"
             )
         )
-        parts.append(f"{label}: {content}")
+        parts.append([ContextPart(f"{label}: "), *content])
     if hit_index is None:
-        return masker.context(hit.unit, hit)
+        return masker.context_parts(hit.unit, hit)
     keep = {hit_index}
     for i in sorted(range(len(parts)), key=lambda i: (abs(i - hit_index), i)):
         if i == hit_index:
             continue
         # 省略の `…` とその区切りを含めた、最後の長さで判定する
-        if len(_join_row(parts, keep | {i})) > ROW_CONTEXT_MAX:
+        if len(context_text(_join_row(parts, keep | {i}))) > ROW_CONTEXT_MAX:
             break
         keep.add(i)
     return _join_row(parts, keep)
 
 
-def _join_row(parts: list[str], keep: set[int]) -> str:
-    """残す欄を並べ、省いた欄の続きを 1 つの `…` にしてつなぐ。"""
-    out: list[str] = []
+def _join_row(parts: list[list[ContextPart]], keep: set[int]) -> list[ContextPart]:
+    """残す欄と省略記号を、区間の種類を保ったままつなぐ。"""
+    out: list[ContextPart] = []
+    skipped = False
     for i, part in enumerate(parts):
-        if i in keep:
-            out.append(part)
-        elif not out or out[-1] != "…":
-            out.append("…")
-    return ROW_SEPARATOR.join(out)
+        if i not in keep and skipped:
+            continue
+        if out:
+            out.append(ContextPart(ROW_SEPARATOR))
+        out.extend(part if i in keep else [ContextPart("…")])
+        skipped = i not in keep
+    return out
 
 
 def column_label(location: Location, masker: Masker) -> str:
@@ -241,12 +251,12 @@ def column_label(location: Location, masker: Masker) -> str:
 
 
 def sheet_name(location: Location, masker: Masker) -> str:
-    name = masker.mask_text(location.sheet or "")
+    name = _input_text(location.sheet or "", masker)
     return name[:40] + "…" if len(name) > 40 else name
 
 
 def format_location(location: Location, masker: Masker) -> str:
-    path = masker.mask_text(location.path)
+    path = _input_text(location.path, masker)
     if location.kind == "xlsx":
         part = {"cell": "セル", "link": "セルのリンク先", "formula": "セルの数式"}[location.part]
         cell = f"{column_letters(location.column_index)}{location.row}"
@@ -278,16 +288,27 @@ def file_messages(records: list[FileRecord], masker: Masker) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# Markdown
+# HTML
 
 
-_MD_SPECIAL = "\\`*_[]<>|~&"
+def _input_text(text: str, masker: Masker) -> str:
+    return masker.mask_text(literal(text))
 
 
-def md_escape(text: str) -> str:
-    """Markdown の記号をエスケープし、1 行にする（表の欄と箇条書きに使う）。"""
-    text = literal(text)
-    return "".join("\\" + c if c in _MD_SPECIAL else c for c in text)
+def _text(text: object, masker: Masker | None = None) -> str:
+    """HTML のテキストを書く唯一の境界。入力由来なら制御文字と値も伏せる。"""
+    value = str(text)
+    if masker is not None:
+        value = _input_text(value, masker)
+    return html.escape(value, quote=True)
+
+
+def _rule_text(text: str, rule: Rule, masker: Masker) -> str:
+    return _input_text(text, masker) if rule.user_defined else text
+
+
+def _rule_ids(ids: list[str], masker: Masker) -> list[str]:
+    return [_input_text(rid, masker) if rid in masker.user_rule_ids else rid for rid in ids]
 
 
 def _counts(findings: list[Finding]) -> dict[str, int]:
@@ -297,158 +318,360 @@ def _counts(findings: list[Finding]) -> dict[str, int]:
     return counts
 
 
-def render_markdown(result: ScanResult, masker: Masker) -> str:
-    findings = result.findings
-    records = result.records
+_LEVELS = ("high", "medium", "low")
+_CSS_LEVEL = {"high": "high", "medium": "med", "low": "low"}
+
+
+def _bar(counts: dict[str, int], maximum: int) -> str:
+    return (
+        '<div class="bar">'
+        + "".join(
+            f'<span class="s-{_CSS_LEVEL[level]}" '
+            f'style="width:{100 * counts.get(level, 0) / maximum if maximum else 0:.1f}%"></span>'
+            for level in _LEVELS
+        )
+        + "</div>"
+    )
+
+
+def _badge(confidence: str) -> str:
+    return (
+        f'<span class="badge b-{_CSS_LEVEL[confidence]}">'
+        f"{_text(CONFIDENCE_LABEL[confidence])}</span>"
+    )
+
+
+def _context_html(parts: list[ContextPart]) -> str:
+    out = []
+    for part in parts:
+        escaped = _text(part.text)
+        if part.kind == "hit":
+            out.append(f'<mark class="hit">{escaped}</mark>')
+        elif part.kind == "mask":
+            out.append(f'<span class="m">{escaped}</span>')
+        else:
+            out.append(escaped.replace("⏎", '<span class="nl">⏎</span>'))
+    return '<div class="ctx">' + "".join(out) + "</div>"
+
+
+def _where_html(location: Location, masker: Masker) -> str:
+    # 各入力項目を伏せた後に組み立てた表示には、再度の伏せ字をかけない。
+    display = format_location(location, masker)
+    path = _input_text(location.path, masker)
+    return (
+        f'<span class="path">{_text(path)}</span><span class="pos">'
+        f"{_text(display[len(path) :].lstrip())}</span>"
+    )
+
+
+def _breakdown_html(title: str, counts: dict[str, Counter[str]], labels: dict[str, str]) -> str:
+    ranked = sorted(counts, key=lambda key: (-counts[key].total(), key))
+    maximum = max((counts[key].total() for key in ranked), default=0)
+    rows = "".join(
+        f'<tr><td>{labels[key]}</td><td class="b">{_bar(counts[key], maximum)}</td>'
+        f'<td class="n">{counts[key].total():,}</td></tr>'
+        for key in ranked
+    )
+    body = f'<table class="mini">{rows}</table>' if rows else "<p>検出はありません。</p>"
+    return f'<div class="panel"><h3>{_text(title)}</h3>{body}</div>'
+
+
+def render_html(result: ScanResult, masker: Masker) -> str:
+    """スタイルを埋め込んだ、スクリプトと外部の読み込みの無いレポート。"""
+    findings, records = result.findings, result.records
     counts = _counts(findings)
     inspected = [r for r in records if r.inspected]
-    partial = [r for r in records if r.status == "partial"]
-    unscanned = [r for r in records if r.status == "unscanned"]
-    excluded = [r for r in records if r.status == "excluded"]
+    partial = sum(r.status == "partial" for r in records)
+    unscanned = sum(r.status == "unscanned" for r in records)
+    excluded = sum(r.status == "excluded" for r in records)
     warnings = [(r, w) for r in records for w in r.warnings]
-    total_bytes = sum(r.size for r in inspected)
-    threshold = CONFIDENCE_RANK[result.fail_on]
-    over = sum(1 for f in findings if CONFIDENCE_RANK[f.confidence] >= threshold)
-
+    kinds = Counter(r.kind for r in inspected)
+    size = sum(r.size for r in inspected)
+    over = sum(CONFIDENCE_RANK[f.confidence] >= CONFIDENCE_RANK[result.fail_on] for f in findings)
+    threshold = CONFIDENCE_LABEL[result.fail_on]
+    css = resources.files("secret_miner").joinpath("data/report.css").read_text(encoding="utf-8")
     lines = [
-        "# secret-miner のレポート",
-        "",
-        f"- 実行日時: {result.started_at.strftime('%Y-%m-%d %H:%M:%S')}",
-        f"- secret-miner の版: {__version__}",
-        f"- 基準（--fail-on）: {CONFIDENCE_LABEL[result.fail_on]} 以上",
-        f"- 終了コード: {result.exit_code}",
-        "",
-        "## 概要",
-        "",
-        f"- 検査したファイル: {len(inspected):,} 件"
-        f"（うち一部のみ検査 {len(partial):,} 件）、計 {total_bytes:,} バイト",
-        f"- 未検査のファイル: {len(unscanned):,} 件"
-        f"（このほか、バイナリなど想定内の除外 {len(excluded):,} 件）",
-        f"- 検出: {len(findings):,} 件（高 {counts['high']:,} 件・中 {counts['medium']:,} 件・"
-        f"低 {counts['low']:,} 件）。同じ値は 1 件にまとめている",
-        f"- 基準以上の確度の検出: {over:,} 件",
-        f"- 警告: {len(warnings):,} 件",
-        "",
-        "## 検出の一覧（確度の高い順）",
-        "",
+        '<!doctype html><html lang="ja"><head><meta charset="utf-8">',
+        '<meta http-equiv="Content-Security-Policy" content="default-sr'
+        "c 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action"
+        " 'none'\">",
+        '<meta name="referrer" content="no-referrer">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        "<title>"
+        "secret-miner のレポート "
+        f"{_text(result.started_at.strftime('%Y-%m-%d %H:%M:%S'))}</title>",
+        f'<style>\n{css}</style></head><body><div class="wrap"><header>',
+        '<h1>secret-miner のレポート</h1><dl class="meta">',
     ]
-    if findings:
+    for label, value in (
+        ("実行日時", result.started_at.strftime("%Y-%m-%d %H:%M:%S")),
+        ("版", __version__),
+        ("基準（--fail-on）", f"{threshold} 以上"),
+        ("終了コード", result.exit_code),
+    ):
+        lines.append(f"<div><dt>{_text(label)}</dt><dd>{_text(value)}</dd></div>")
+    lines.append('</dl><ul class="nav">')
+    for anchor, label in (
+        ("summary", "概要"),
+        ("findings", "検出の一覧"),
+        ("files", "未検査のファイルと警告"),
+        ("stats", "取りこぼしの集計"),
+        ("limits", "この検査で分からないこと"),
+    ):
+        lines.append(f'<li><a href="#{anchor}">{_text(label)}</a></li>')
+    lines += [
+        '</ul><p class="note">このレポートは、値を伏せ字にしていますが、'
+        "ファイルのパスと前後の文を含みます。共有は、"
+        "確かめる担当者の範囲にとどめてください。</p></header>",
+        '<section id="summary"><h2>概要</h2>',
+    ]
+    if over:
+        lines.append(
+            '<div class="verdict v-found"><strong>'
+            f"基準（{_text(threshold)}）以上の検出が {over:,} 件あります"
+            "</strong><span>値を確かめ、本物なら無効化・変更してください。"
+            "</span></div>"
+        )
+    else:
+        lines.append(
+            '<div class="verdict v-clean"><strong>'
+            f"基準（{_text(threshold)}）以上の検出はありません</strong></div>"
+        )
+    if partial or unscanned or not inspected:
+        message = (
+            f"検査が欠けたファイルが {partial + unscanned:,} 件あります"
+            if partial or unscanned
+            else "検査したファイルが 0 件です"
+        )
+        lines.append(
+            f'<div class="verdict v-gap"><strong>{_text(message)}</strong>'
+            f"<span>未検査 {unscanned:,} 件・一部のみ検査 {partial:,} 件。"
+            '<a href="#files">理由を見る</a></span></div>'
+        )
+    lines += [
+        '<div class="tiles"><div class="tile"><h3>検出（同じ値は 1 件にまとめている）</h3>',
+        f'<div class="big">{len(findings):,}<small>件</small></div>',
+        _bar(counts, len(findings)),
+        '<div class="legend">',
+    ]
+    for level in _LEVELS:
+        lines.append(
+            f'<span><span class="dot s-{_CSS_LEVEL[level]}"></span>'
+            f"{_text(CONFIDENCE_LABEL[level])} {counts[level]:,}</span>"
+        )
+    lines += [
+        '</div></div><div class="tile"><h3>検査したファイル</h3>',
+        f'<div class="big">{len(inspected):,}<small>件</small></div>',
+        f'<div class="sub">{size / 1048576:.1f} MB（{size:,} バイト）<br>'
+        f"テキスト {kinds['text']:,}・CSV・TSV {kinds['csv'] + kinds['tsv']:,}・Excel "
+        f"{kinds['xlsx']:,}</div></div>",
+        '<div class="tile"><h3>検査が欠けたファイル</h3>',
+        f'<div class="big">{partial + unscanned:,}<small>件</small></div>',
+        f'<div class="sub">未検査 {unscanned:,}・一部のみ検査 {partial:,}'
+        f"<br>このほか、想定内の除外 {excluded:,}</div></div>",
+        f'<div class="tile"><h3>警告</h3><div class="big">{len(warnings):,}'
+        '<small>件</small></div><div class="sub">列の数が合わない行など'
+        "</div></div></div>",
+        '<div class="cols">',
+    ]
+    by_kind: dict[str, Counter[str]] = {}
+    kind_labels: dict[str, str] = {}
+    by_file: dict[str, Counter[str]] = {}
+    for f in findings:
+        by_kind.setdefault(f.rule.kind, Counter())[f.confidence] += 1
+        kind_labels[f.rule.kind] = _text(_rule_text(f.rule.kind, f.rule, masker))
+        for path in sorted({p.location.path for p in f.places}):
+            by_file.setdefault(path, Counter())[f.confidence] += 1
+    top_files = sorted(by_file, key=lambda path: (-by_file[path].total(), path))[:10]
+    lines += [
+        _breakdown_html("種類ごとの検出", by_kind, kind_labels),
+        _breakdown_html(
+            "検出の多いファイル（上位 10）",
+            {p: by_file[p] for p in top_files},
+            {p: f'<span class="path">{_text(p, masker)}</span>' for p in top_files},
+        ),
+        '</div><div class="panel how"><h3>このレポートの読み方</h3><ul>',
+        "<li>確度は、値の形と書かれ方から付けた見込み。"
+        + _badge("high")
+        + " と "
+        + _badge("medium")
+        + " は本物の見込みが高く、"
+        + _badge("low")
+        + " は弱いパスワードや会議のパスコードなど、確かめる優先度が低いもの。</li>",
+        "<li>値そのものは、このレポートに書いていない。"
+        '<span class="value">•••（12 文字・英大／英小／数字）</span>'
+        " は検出した値の伏せ字で、長さと文字の種類だけを示す。"
+        '<span class="m">•••（7 文字）</span> は、'
+        "前後の文脈にある英数字の並びを伏せたもの。</li>",
+        "<li>値を確かめるときは、「場所」から元のデータを開く。本物なら、"
+        "値を無効化・変更してから、元のデータを直す。</li></ul></div>"
+        "</section>",
+        '<section id="findings"><h2>検出の一覧<small>確度の高い順</small>'
+        '</h2><span class="flt-label">確度で絞り込む</span>',
+    ]
+    for level in _LEVELS:
+        cls = _CSS_LEVEL[level]
+        lines.append(
+            f'<input type="checkbox" class="flt" id="f-{cls}" checked>'
+            f'<label for="f-{cls}"><span class="dot s-{cls}"></span>'
+            f"{_text(CONFIDENCE_LABEL[level])} {counts[level]:,}</label>"
+        )
+    lines.append(
+        '<input type="checkbox" class="flt" id="open-all">'
+        '<label for="open-all">ほかの場所をすべて開く</label>'
+        '<div class="list">'
+    )
+    if not findings:
+        lines.append("<p>検出はありません。</p>")
+    for f in findings:
+        first = f.places[0]
         lines += [
-            "| 番号 | 確度 | 種類 | 値（伏せ字） | 場所 | 前後の文脈 |",
-            "|---|---|---|---|---|---|",
+            f'<article class="finding c-{_CSS_LEVEL[f.confidence]}" id="f{f.number}">',
+            f'<div class="f-head"><span class="num">#{f.number}</span>'
+            f'{_badge(f.confidence)}<span class="f-title">'
+            f"{_text(_rule_text(f.rule.name, f.rule, masker))}</span>"
+            '<span class="kind">'
+            f"{_text(_rule_text(f.rule.kind, f.rule, masker))}</span>"
+            f'<span class="count">{len(f.places):,} か所</span></div>',
+            f'<dl class="f-body"><dt>値</dt><dd><span class="value">{_text(f.masked)}</span></dd>',
+            f"<dt>場所</dt><dd>{_where_html(first.location, masker)}</dd>",
+            f"<dt>文脈</dt><dd>{_context_html(first.context_parts)}</dd>",
+            '<dt>根拠</dt><dd><span class="rule">'
+            f"{_text('・'.join(_rule_ids(first.rule_ids, masker)))}</span></dd>"
+            "</dl>",
         ]
-        for f in findings:
-            first = f.places[0]
-            where = format_location(first.location, masker)
-            if len(f.places) > 1:
-                where += f" ほか {len(f.places) - 1:,} か所"
-            cells = [
-                f"#{f.number}",
-                CONFIDENCE_LABEL[f.confidence],
-                f.rule.name,
-                f.masked,
-                where,
-                first.context,
-            ]
-            lines.append("| " + " | ".join(md_escape(masker.mask_text(c)) for c in cells) + " |")
-        lines += ["", "### 場所の一覧", ""]
-        for f in findings:
-            title = f"#{f.number} {f.rule.name}（{CONFIDENCE_LABEL[f.confidence]}）"
-            lines += [f"#### {md_escape(masker.mask_text(title))}", ""]
-            for place in f.places:
-                where = format_location(place.location, masker)
-                rules = "・".join(place.rule_ids)
-                head = f"{where}（{CONFIDENCE_LABEL[place.confidence]}・{rules}）"
-                lines.append(f"- {md_escape(masker.mask_text(head))}")
-                lines.append(f"  - 文脈: {md_escape(masker.mask_text(place.context))}")
-            lines.append("")
-    else:
-        lines += ["検出はありません。", ""]
-
-    lines += ["## 未検査・一部のみ検査のファイルと警告", ""]
-    listed = [r for r in records if r.status != "scanned"]
+        if len(f.places) > 1:
+            lines.append(
+                f'<input type="checkbox" class="toggle" id="t{f.number}">'
+                f'<label for="t{f.number}">ほかの場所（{len(f.places) - 1:,} か所）'
+                '</label><ol class="more">'
+            )
+            for place in f.places[1:]:
+                lines.append(
+                    "<li>"
+                    f"{_where_html(place.location, masker)} {_badge(place.confidence)} "
+                    '<span class="rule">'
+                    f"{_text('・'.join(_rule_ids(place.rule_ids, masker)))}</span>"
+                    f"{_context_html(place.context_parts)}</li>"
+                )
+            lines.append("</ol>")
+        lines.append("</article>")
+    lines += [
+        "</div></section>",
+        '<section id="files"><h2>未検査・一部のみ検査のファイルと警告</h2>',
+    ]
+    listed = sorted((r for r in records if r.status != "scanned"), key=lambda r: (r.status, r.path))
     if listed:
-        lines += ["| ファイル | 状態 | 理由 | 終了コードへの影響 |", "|---|---|---|---|"]
-        for rec in sorted(listed, key=lambda r: (r.status, r.path)):
+        lines.append(
+            '<table class="grid"><tr><th>ファイル</th><th>状態</th><th>理由'
+            "</th><th>終了コードへの影響</th></tr>"
+        )
+        for rec in listed:
             affects = "なし" if rec.status == "excluded" else "あり（2）"
-            cells = [rec.path, STATUS_LABEL[rec.status], "、".join(rec.reasons), affects]
-            lines.append("| " + " | ".join(md_escape(masker.mask_text(c)) for c in cells) + " |")
-        lines.append("")
+            lines.append(
+                f'<tr><td class="path">{_text(rec.path, masker)}</td><td>'
+                f'<span class="st st-{rec.status}">'
+                f"{_text(STATUS_LABEL[rec.status])}</span></td><td>"
+                f"{_text('、'.join(rec.reasons), masker)}</td><td>{_text(affects)}"
+                "</td></tr>"
+            )
+        lines.append("</table>")
     else:
-        lines += ["未検査・一部のみ検査のファイルはありません。", ""]
-    lines += ["### 警告", ""]
+        lines.append("<p>未検査・一部のみ検査のファイルはありません。</p>")
+    lines.append('<p class="group">警告</p>')
     if warnings:
-        for rec, warning in warnings:
-            lines.append(f"- {md_escape(masker.mask_text(f'{rec.path}: {warning}'))}")
+        lines.append('<table class="grid"><tr><th>ファイル</th><th>内容</th></tr>')
+        for rec, warning in sorted(warnings, key=lambda item: (item[0].path, item[1])):
+            lines.append(
+                f'<tr><td class="path">{_text(rec.path, masker)}</td><td>'
+                f"{_text(warning, masker)}</td></tr>"
+            )
+        lines.append("</table>")
     else:
-        lines.append("警告はありません。")
-    lines += [""]
-    lines += _stats_markdown(result.label_stats)
-    lines += ["## この検査で分からないこと", ""]
-    lines += [f"- {item}" for item in LIMITATIONS]
-    lines.append("")
-    # 規則の名前・ID や決まった文言も含め、組み立て終えた文書の全体から、検出した値を伏せる
-    return masker.mask_text("\n".join(lines))
+        lines.append("<p>警告はありません。</p>")
+    lines += [
+        "</section>",
+        _stats_html(result.label_stats, masker),
+        '<section id="limits"><h2>この検査で分からないこと</h2><ul class="limits">',
+    ]
+    lines += [f"<li>{_text(item)}</li>" for item in LIMITATIONS]
+    lines.append(
+        f"</ul></section><footer>secret-miner {_text(__version__)} が作成。"
+        "このファイルは、スクリプトと外部の読み込みを含まない。</footer>"
+        "</div></body></html>"
+    )
+    return "\n".join(lines) + "\n"
 
 
 def _pattern_display(pattern: str) -> str:
-    """型の表示（report.md）。空白を `␣` にする（表の欄の前後の空白が消えないように）。"""
-    if not pattern:
-        return "（後ろに文字なし）"
-    return pattern.replace(" ", "␣")
+    return pattern.replace(" ", "␣") if pattern else "（後ろに文字なし）"
 
 
-def _stats_markdown(stats: StatsSummary | None) -> list[str]:
-    lines = ["## 取りこぼしの集計", ""]
-    lines.append(
-        "ラベルと値の検出で、ラベルの語が当たった箇所ごとの結果。表と URL の検出、ファイルのパスは"
-        "数えない。表の見出しの欄やラベルだけの欄は、値を表の検出器が見るので、別に数える。"
-        "値を採れなかった書き方を見つけるために使う。"
-    )
-    lines.append("")
-    if stats is None or stats.total == 0:
-        lines += ["ラベルが当たった箇所はありません。", ""]
-        return lines
-    outcomes = stats.outcomes
-    lines += [
-        f"- ラベルが当たった箇所: {stats.total:,} 件",
-        f"- {OUTCOME_LABEL['taken']}: {outcomes['taken']:,} 件",
-        f"- {OUTCOME_LABEL['table_label']}: {outcomes['table_label']:,} 件",
-        f"- {OUTCOME_LABEL['no_value']}: {outcomes['no_value']:,} 件",
-        f"- 値を捨てた: {stats.discarded:,} 件",
+def _stats_html(stats: StatsSummary | None, masker: Masker) -> str:
+    lines = [
+        '<section id="stats"><h2>取りこぼしの集計<small>'
+        "ラベルの語が当たった箇所ごとの結果</small></h2>"
+        '<div class="panel">'
     ]
-    for key in DISCARD_REASONS:
-        if outcomes[key]:
-            lines.append(f"  - {OUTCOME_LABEL[key]}: {outcomes[key]:,} 件")
+    total = stats.total if stats else 0
+    taken = stats.outcomes["taken"] if stats else 0
     lines += [
-        "",
-        f"### 値を採れなかった箇所の、ラベルの後ろ {PATTERN_WIDTH} 文字の型"
-        f"（件数の多い順に上位 {PATTERN_TOP}）",
-        "",
+        '<input type="checkbox" class="toggle" id="t-stats">'
+        '<label for="t-stats">'
+        f"集計を開く（ラベルが当たった箇所 {total:,} 件・値を採った "
+        f'{taken:,} 件）</label><div class="more">',
+        "<p>ラベルと値の検出で、ラベルの語が当たった箇所ごとの結果。"
+        "表と URL の検出、ファイルのパスは数えない。"
+        "表の見出しの欄やラベルだけの欄は、値を表の検出器が見るので、"
+        "別に数える。値を採れなかった書き方を見つけるために使う。</p>",
     ]
-    if not stats.patterns:
-        lines += ["値を採れなかった箇所はありません。", ""]
-        return lines
-    lines += [
-        "値を採れなかった箇所（捨てた、値が無かった）の型だけを並べる（値を採った件数は、"
-        "上の件数で示す）。3 文字以上の ASCII の英数字・記号の並び（ラベルの語を除く）と、"
-        "検出した値は `•••` にしてある。改行は `⏎`、タブは `⇥`、空白は `␣` で示す。"
-        f"値を採れなかった箇所の型は、全部で {stats.pattern_kinds:,} 種類。",
-        "",
-        "| 番号 | 型 | 件数 | 内訳 |",
-        "|---|---|---|---|",
-    ]
-    for number, item in enumerate(stats.patterns, 1):
-        breakdown = "・".join(
-            f"{OUTCOME_LABEL[key]} {count:,}" for key, count in item.outcomes.items()
-        )
-        cells = [str(number), _pattern_display(item.pattern), f"{item.count:,}", breakdown]
-        lines.append("| " + " | ".join(md_escape(c) for c in cells) + " |")
-    lines.append("")
-    return lines
+    if stats is None or not stats.total:
+        lines.append("<p>ラベルが当たった箇所はありません。</p>")
+    else:
+        lines.append('<table class="mini">')
+        for label, count in [
+            ("ラベルが当たった箇所", stats.total),
+            *[(OUTCOME_LABEL[k], stats.outcomes[k]) for k in ("taken", "table_label", "no_value")],
+            ("値を捨てた", stats.discarded),
+            *[(OUTCOME_LABEL[k], stats.outcomes[k]) for k in DISCARD_REASONS if stats.outcomes[k]],
+        ]:
+            lines.append(f'<tr><td>{_text(label)}</td><td class="n">{count:,} 件</td></tr>')
+        lines += [
+            "</table>",
+            "<h3>値を採れなかった箇所の、"
+            f"ラベルの後ろ {PATTERN_WIDTH} 文字の型（件数の多い順に上位 "
+            f"{PATTERN_TOP}）</h3>",
+        ]
+        if not stats.patterns:
+            lines.append("<p>値を採れなかった箇所はありません。</p>")
+        else:
+            lines += [
+                "<p>値を採れなかった箇所（捨てた、"
+                "値が無かった）の型だけを並べる（値を採った件数は、"
+                "上の件数で示す）。"
+                "3 文字以上の ASCII の英数字・記号の並び（ラベルの語を除く）と、"
+                "検出した値は `•••` にしてある。改行は `⏎`、タブは `⇥`、"
+                "空白は `␣` で示す。"
+                + f"値を採れなかった箇所の型は、全部で {stats.pattern_kinds:,} 種類。</p>",
+                '<table class="grid"><tr><th>番号</th><th>型</th><th>件数</th><th>内訳</th></tr>',
+            ]
+            for number, item in enumerate(stats.patterns, 1):
+                breakdown = "・".join(
+                    f"{OUTCOME_LABEL[k]} {item.outcomes[k]:,}"
+                    for k in OUTCOMES
+                    if item.outcomes.get(k)
+                )
+                lines.append(
+                    f"<tr><td>{number}</td><td>"
+                    f"{_text(_pattern_display(_input_text(item.pattern, masker)))}</td><td>"
+                    f"{item.count:,}</td><td>{_text(breakdown)}</td></tr>"
+                )
+            lines.append("</table>")
+    lines.append("</div></div></section>")
+    return "\n".join(lines)
 
 
-def _stats_json(stats: StatsSummary | None) -> dict:
+def _stats_json(stats: StatsSummary | None, masker: Masker) -> dict:
     if stats is None:
         stats = StatsSummary(0, dict.fromkeys(OUTCOMES, 0), [], 0)
     return {
@@ -461,7 +684,11 @@ def _stats_json(stats: StatsSummary | None) -> dict:
         "pattern_width": PATTERN_WIDTH,
         "pattern_kinds": stats.pattern_kinds,
         "patterns": [
-            {"pattern": item.pattern, "count": item.count, "by_outcome": dict(item.outcomes)}
+            {
+                "pattern": _input_text(item.pattern, masker),
+                "count": item.count,
+                "by_outcome": dict(item.outcomes),
+            }
             for item in stats.patterns
         ],
     }
@@ -472,7 +699,7 @@ def _stats_json(stats: StatsSummary | None) -> dict:
 
 
 def _location_json(location: Location, masker: Masker) -> dict:
-    data: dict = {"path": masker.mask_text(location.path), "kind": location.kind}
+    data: dict = {"path": _input_text(location.path, masker), "kind": location.kind}
     if location.kind == "text":
         data.update(line=location.line, column=location.column)
     elif location.kind == "xlsx":
@@ -524,17 +751,17 @@ def render_json(result: ScanResult, masker: Masker) -> str:
             {
                 "id": f"#{f.number}",
                 "confidence": f.confidence,
-                "kind": f.rule.kind,
-                "name": f.rule.name,
-                "rule_ids": f.rule_ids,
-                "masked_value": masker.mask_text(f.masked),
+                "kind": _rule_text(f.rule.kind, f.rule, masker),
+                "name": _rule_text(f.rule.name, f.rule, masker),
+                "rule_ids": _rule_ids(f.rule_ids, masker),
+                "masked_value": f.masked,
                 "length": f.length,
                 "locations": [
                     {
                         **_location_json(p.location, masker),
                         "confidence": p.confidence,
-                        "rule_ids": p.rule_ids,
-                        "context": masker.mask_text(p.context),
+                        "rule_ids": _rule_ids(p.rule_ids, masker),
+                        "context": p.context,
                     }
                     for p in f.places
                 ],
@@ -543,33 +770,22 @@ def render_json(result: ScanResult, masker: Masker) -> str:
         ],
         "files": [
             {
-                "path": masker.mask_text(r.path),
+                "path": _input_text(r.path, masker),
                 "status": r.status,
-                "reasons": [masker.mask_text(x) for x in r.reasons],
+                "reasons": [_input_text(x, masker) for x in r.reasons],
                 "affects_exit_code": r.status in ("partial", "unscanned"),
             }
             for r in sorted(records, key=lambda r: (r.status, r.path))
             if r.status != "scanned"
         ],
         "warnings": [
-            {"path": masker.mask_text(r.path), "message": masker.mask_text(w)}
+            {"path": _input_text(r.path, masker), "message": _input_text(w, masker)}
             for r in records
             for w in r.warnings
         ],
-        "label_stats": _stats_json(result.label_stats),
+        "label_stats": _stats_json(result.label_stats, masker),
     }
-    return json.dumps(_mask_values(doc, masker), ensure_ascii=False, indent=2) + "\n"
-
-
-def _mask_values(node: object, masker: Masker) -> object:
-    """辞書の値と配列の要素の文字列を、すべて Masker に通す（辞書のキーは通さない）。"""
-    if isinstance(node, dict):
-        return {key: _mask_values(value, masker) for key, value in node.items()}
-    if isinstance(node, list):
-        return [_mask_values(value, masker) for value in node]
-    if isinstance(node, str):
-        return masker.mask_text(node)
-    return node
+    return json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
 
 
 # ---------------------------------------------------------------------------
