@@ -515,9 +515,7 @@ def test_case_insensitive_file_collisions_number_later_output(
     assert (tmp_path / expected[1]).read_text() == "second"
 
 
-def test_case_insensitive_original_names_do_not_reserve_generated_names(
-    tmp_path, monkeypatch
-):
+def test_case_insensitive_original_names_do_not_reserve_generated_names(tmp_path, monkeypatch):
     monkeypatch.setattr(extract_zips, "is_case_sensitive", lambda root: False)
     (tmp_path / "xyz.csv").write_text("existing")
     make_zip(tmp_path / "abc.zip", [("xyz.csv", "renamed"), ("XYZ--ABC.csv", "original")])
