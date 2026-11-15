@@ -29,6 +29,7 @@ from .report import (
     render_json,
     write_private,
 )
+from .review import DEFAULT_LIMIT, Review
 from .rules import (
     CONFIDENCE_LABEL,
     CONFIDENCE_RANK,
@@ -91,6 +92,16 @@ class _Parser(argparse.ArgumentParser):
         raise UsageError("引数が正しくありません")
 
 
+def _review_limit(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        raise UsageError("--review は 0 以上の整数で指定してください") from None
+    if number < 0:
+        raise UsageError("--review は 0 以上の整数で指定してください")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="secret-miner",
@@ -115,6 +126,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["high", "medium", "low"],
         help="終了コード 1 にする確度の基準（既定: medium）",
     )
+    scan.add_argument(
+        "--review",
+        metavar="N",
+        type=_review_limit,
+        help="見落としの確認で語の種類ごとに選ぶ数（既定: 20）",
+    )
     return parser
 
 
@@ -124,7 +141,7 @@ def build_parser() -> argparse.ArgumentParser:
 _TABLES = ("scan", "detect", "output", "allowlist", "rules")
 _SCAN_KEYS = {"include", "exclude", "max_text_mb", "max_csv_field_mb", "max_xlsx_mb", "encoding"}
 _DETECT_KEYS = {"meeting_passcode"}
-_OUTPUT_KEYS = {"dir", "fail_on"}
+_OUTPUT_KEYS = {"dir", "fail_on", "review"}
 _ALLOWLIST_KEYS = {"values", "paths"}
 _RULES_KEYS = {"files"}
 
@@ -134,6 +151,7 @@ class Config:
     scan: ScanSettings
     out_dir: str | None = None
     fail_on: str | None = None
+    review: int = DEFAULT_LIMIT
     policy: Policy = Policy()
     # 利用者の規則ファイルのパス（設定ファイルのあるディレクトリを起点にした後のもの）
     rule_files: list[str] = field(default_factory=list)
@@ -259,6 +277,12 @@ def parse_config(doc: dict, base_dir: str = "") -> Config:
             )
         config.fail_on = output["fail_on"]
 
+    if "review" in output:
+        value = output["review"]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ConfigError("設定の値が正しくありません（0 以上の整数）: output.review")
+        config.review = value
+
     detect = doc.get("detect", {})
     for key in detect:
         if key not in _DETECT_KEYS:
@@ -333,6 +357,7 @@ def detect_unit(
     stats: LabelStats | None = None,
     *,
     mask_only_hits: list[Hit] | None = None,
+    review_results: list[label.LabelResult] | None = None,
 ) -> list[Hit]:
     """既知形式、ラベルと値、URL、Markdown の表、構造と近接の検出器をかける。
 
@@ -340,8 +365,11 @@ def detect_unit(
     表示するパス（kind が path）には、表と構造・近接の検出器をかけない。
     stats があれば、ラベルが当たった箇所の結果を足す（取りこぼしの集計）。
     包含の守りで捨てた候補は mask_only_hits に足し、伏せる値の一覧へ渡す。
+    review_results があれば、同じラベル走査の結果を見落としの確認にも渡す。
     """
     results = label.scan(unit, labels)
+    if review_results is not None:
+        review_results.extend(results)
     label_hits = [r.hit for r in results if r.hit is not None]
     found = known.detect(unit, rules) + url.detect(unit)
     if unit.kind == "path":
@@ -376,6 +404,7 @@ def scan_entry(
     policy: Policy,
     stats: LabelStats | None = None,
     reset_hits: list[Hit] | None = None,
+    review: Review | None = None,
 ) -> tuple[list[Hit], list[Hit]]:
     """1 つのファイルを検査し、表示に使う検出と、伏せる値の一覧を返す。
 
@@ -385,6 +414,7 @@ def scan_entry(
     結果を足す（許可リストのパスに当たるファイルは、検出を出さないので足さない）。
     包含の守りで捨てた候補も raw_hits に残す。行の確定や RESET によって表示用の検出を
     捨てるときも、伏せる値の一覧は消さない。
+    review は行の表の検出後に数え、ファイルごとに集める。RESET では読み直し前の分を捨てる。
     """
     allowed_path = path_matches(policy.allow_paths, entry.display, entry.rel)
     hits: list[Hit] = []
@@ -392,6 +422,20 @@ def scan_entry(
     pending: list[Hit] = []
     # 読み直し（RESET）で捨てられるよう、ファイルごとに集めてから stats に足す
     file_stats = LabelStats() if stats is not None and not allowed_path else None
+    file_review = Review(review.limit) if review is not None and not allowed_path else None
+    pending_review: list[tuple[Unit, list[label.LabelResult]]] = []
+    pending_mask_only: list[Hit] = []
+
+    def finish_review() -> None:
+        if file_review is not None:
+            by_unit: dict[int, list[Hit]] = {}
+            for hit in [*pending, *pending_mask_only]:
+                by_unit.setdefault(id(hit.unit), []).append(hit)
+            for unit, results in pending_review:
+                file_review.add(unit, results, labels, by_unit.get(id(unit), []), policy)
+        pending_review.clear()
+        pending_mask_only.clear()
+
     for item in read_units(entry, settings, record):
         if item is RESET:
             # 読み直す前に見つけた値（表の列だけで見つかる値を含む）は、伏せる値の一覧に残す
@@ -400,6 +444,10 @@ def scan_entry(
                 reset_hits.extend(raw_hits)
             hits = []
             pending = []
+            pending_review.clear()
+            pending_mask_only.clear()
+            if file_review is not None:
+                file_review = Review(file_review.limit)
             if file_stats is not None:
                 file_stats = LabelStats()
             continue
@@ -407,20 +455,39 @@ def scan_entry(
             pending.extend(table.detect_row(item, labels))
         else:
             assert isinstance(item, Unit)
-            found = detect_unit(item, rules, labels, file_stats, mask_only_hits=raw_hits)
+            results: list[label.LabelResult] = []
+            mask_only: list[Hit] = []
+            found = detect_unit(
+                item,
+                rules,
+                labels,
+                file_stats,
+                mask_only_hits=mask_only,
+                review_results=results if file_review is not None else None,
+            )
+            raw_hits.extend(mask_only)
             if item.is_row_cell:
                 pending.extend(found)
+                if file_review is not None:
+                    pending_review.append((item, results))
+                    pending_mask_only.extend(mask_only)
             else:
+                if file_review is not None:
+                    file_review.add(item, results, labels, found + mask_only, policy)
                 raw_hits.extend(found)
                 hits.extend(_settle(found, policy, allowed_path))
             continue
+        finish_review()
         raw_hits.extend(pending)
         hits.extend(_settle(pending, policy, allowed_path))
         pending = []
+    finish_review()
     raw_hits.extend(pending)
     hits.extend(_settle(pending, policy, allowed_path))
     if stats is not None and file_stats is not None:
         stats.extend(file_stats)
+    if review is not None and file_review is not None:
+        review.extend(file_review)
     return hits, raw_hits
 
 
@@ -453,11 +520,12 @@ def run_scan(args: argparse.Namespace) -> int:
     # 取りこぼしの集計（12.1）。型は、すべての検出が終わってから作る
     stats = LabelStats()
     reset_hits: list[Hit] = []
+    review = Review(args.review if args.review is not None else config.review)
     for entry in entries:
         rels[entry.display] = entry.rel
         record = FileRecord(path=entry.display, kind=entry.table or "text")
         file_hits, file_raw_hits = scan_entry(
-            entry, settings, record, rules, labels, policy, stats, reset_hits
+            entry, settings, record, rules, labels, policy, stats, reset_hits, review
         )
         hits.extend(file_hits)
         raw_hits.extend(file_raw_hits)
@@ -471,7 +539,7 @@ def run_scan(args: argparse.Namespace) -> int:
         allowed_path = path_matches(policy.allow_paths, record.path, rels.get(record.path))
         hits.extend(_settle(found, policy, allowed_path))
 
-    masker = Masker(hits, labels.all_words, raw_hits, reset_hits)
+    masker = Masker(hits, labels.all_words, raw_hits, reset_hits, review.selected_values())
     findings = group_findings(hits, masker)
 
     inspected = sum(1 for r in records if r.inspected)
@@ -485,9 +553,17 @@ def run_scan(args: argparse.Namespace) -> int:
     else:
         exit_code = 0
 
-    result = ScanResult(findings, records, fail_on, exit_code, started_at, stats.summarize(masker))
+    result = ScanResult(
+        findings,
+        records,
+        fail_on,
+        exit_code,
+        started_at,
+        stats.summarize(masker),
+        review.summarize(masker),
+    )
 
-    # ここから後に出す文字列は、すべて検出した値を伏せてから出す
+    # ここから後に出す文字列は、検出した値と見落としの確認で選んだ値を伏せてから出す
     def say(message: str, stream=sys.stdout) -> None:
         print(masker.mask_text(message), file=stream)
 

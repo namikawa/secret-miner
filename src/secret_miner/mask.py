@@ -2,7 +2,7 @@
 
 - 値: 見せてよい接頭辞だけを見せる（`ghp_…（40 文字）`）。接頭辞の無い規則は文字を見せない
   （`•••（9 文字・英大／英小／数字／記号）`）
-- 入力由来のファイルのパス、列名、警告などから、今回検出した値を伏せる
+- 入力由来のファイルのパス、列名、警告などから、今回検出した値と見落としの確認で選んだ値を伏せる
 - 前後の文脈は、すべての検出が終わってから作る。元の単位の上で、検出した値の区間、今回
   検出したどれかの値と同じ文字列のすべての出現、伏せ字用の値らしい文字列（3 文字以上の
   ASCII の英数字・記号の並び。語の一覧の語は除く）を伏せてから、前後 40 文字に切る。
@@ -242,7 +242,7 @@ def context_text(parts: list[ContextPart]) -> str:
 
 
 class Masker:
-    """今回検出した値を持ち、出力する文字列を伏せる。"""
+    """検出した値と見落としの確認で選んだ値を持ち、出力する文字列を伏せる。"""
 
     def __init__(
         self,
@@ -250,18 +250,27 @@ class Masker:
         label_words: frozenset[str],
         extra_hits: Iterable[Hit] = (),
         reset_hits: Iterable[Hit] = (),
+        extra_values: Iterable[str] = (),
     ) -> None:
         """hits は表示に使う検出（重なりをまとめた後のもの）。
 
         extra_hits は、重なりのまとめ・許可リストなどで消した検出も含む。区間も文脈で伏せる。
         reset_hits は CSV の読み直し前の検出。元の区間を使えないため、語の例外を当てない。
+        extra_values は見落としの確認で選んだ値。単位を持たず、すべての出現を伏せる。
         """
         extra_hits = list(extra_hits)
         reset_hits = list(reset_hits)
+        extra_values = list(extra_values)
         self.user_rule_ids = {h.rule.id for h in [*hits, *extra_hits] if h.rule.user_defined}
-        self._context_exempt = {
-            to_halfwidth(h.value) for h in [*hits, *extra_hits] if word_key(h.value) in label_words
-        } - {to_halfwidth(h.value) for h in reset_hits}
+        self._context_exempt = (
+            {
+                to_halfwidth(h.value)
+                for h in [*hits, *extra_hits]
+                if word_key(h.value) in label_words
+            }
+            - {to_halfwidth(h.value) for h in reset_hits}
+            - {to_halfwidth(v) for v in extra_values}
+        )
         prefixes: dict[str, int] = {}
         for hit in hits:
             norm = to_halfwidth(hit.value)
@@ -274,6 +283,7 @@ class Masker:
                 extra_prefixes[norm] = max(extra_prefixes.get(norm, 0), hit.rule.show_prefix)
             longest_prefix = max(longest_prefix, hit.rule.show_prefix)
         prefixes.update(extra_prefixes)
+        prefixes.update((to_halfwidth(v), 0) for v in extra_values)
         # パスなどは literal を先にかけるので、制御文字を置き換えた値も照らす。
         for value in list(prefixes):
             rendered = literal(value)
@@ -445,6 +455,67 @@ class Masker:
         if pos < we:
             parts.append(ContextPart(literal(text[pos:we])))
         if we < n:
+            parts.append(ContextPart("…"))
+        return parts
+
+    def review_context_parts(
+        self,
+        text: str,
+        start: int,
+        end: int,
+        *,
+        cut_head: bool,
+        cut_tail: bool,
+        detected_spans: Iterable[tuple[int, int]] = (),
+    ) -> list[ContextPart]:
+        """写しと、その端で切れた検出の区間を伏せてから切る。語と同じ値も伏せる。"""
+        unit = Unit(text, "", "text")
+        ws, we = max(0, start - CONTEXT_WIDTH), min(len(text), end + CONTEXT_WIDTH)
+        # 写しの端で切れた並びは、全角の記号も含めて一続きで伏せる。
+        # 別の単位で検出した長い値は、写しの中だけでは出現を照合できないため。
+        edges = []
+        if cut_head:
+            head = _ANY_RUN_RE.match(unit.norm)
+            if head is not None:
+                edges.append(head.span())
+        if cut_tail:
+            tail = len(text)
+            while tail > 0 and "!" <= unit.norm[tail - 1] <= "~":
+                tail -= 1
+            if tail < len(text):
+                edges.append((tail, len(text)))
+        # 別の場所の値が焦点を含む場合も、焦点は独立した伏せ字として示す。
+        values = _merge(
+            [(s, e, mask_run(e - s)) for s, e, _ in self._occurrences(unit.norm, ws, we)]
+            + [(s, e, mask_run(e - s)) for s, e in detected_spans]
+            + [(s, e, mask_run(e - s)) for s, e in edges]
+        )
+        masks = []
+        for vs, ve, display in values:
+            for ps, pe in _subtract(vs, ve, [(start, end)]):
+                masks.append((ps, pe, display if (ps, pe) == (vs, ve) else mask_run(pe - ps)))
+        masks.append((start, end, self.mask_value(text[start:end], 0)))
+        runs = _UnitRuns(unit, self._label_words)
+        spans = [(s, e) for s, e, _ in values] + [(start, end)]
+        for rs, re_ in runs.runs_in(ws, we):
+            at_edge = (cut_head and rs == 0) or (cut_tail and re_ == len(text))
+            for ps, pe in _subtract(rs, re_, spans):
+                if at_edge:
+                    masks.append((ps, pe, mask_run(pe - ps)))
+                else:
+                    masks.extend(runs.piece_masks(ps, pe))
+        parts = [ContextPart("…")] if ws > 0 or cut_head else []
+        pos = ws
+        for ms, me, display in sorted(masks):
+            if me <= ws or ms >= we:
+                continue
+            if ms > pos:
+                parts.append(ContextPart(literal(text[pos:ms])))
+            parts.append(ContextPart(display, "hit" if (ms, me) == (start, end) else "mask"))
+            pos = max(pos, me)
+        if pos < we:
+            parts.append(ContextPart(literal(text[pos:we])))
+        if we < len(text) or cut_tail:
             parts.append(ContextPart("…"))
         return parts
 

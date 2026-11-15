@@ -1,5 +1,5 @@
 """同じ値のまとめ（7.3）、場所の示し方（7.2）、report.html と findings.json（8 章）、
-取りこぼしの集計の表示（12.1）。
+取りこぼしの集計（12.1）と見落としの確認（12.4）の表示。
 
 値の平文と、値から作ったハッシュは、どの出力にも書かない。入力由来の文字列は Masker を
 通し、文脈は区間の並びとして保持する。
@@ -18,6 +18,7 @@ from importlib import resources
 from . import __version__
 from .detectors import Hit
 from .mask import ContextPart, Masker, context_text, literal
+from .review import KIND_LABELS, Review, ReviewSummary
 from .rules import CONFIDENCE_LABEL, CONFIDENCE_RANK, Rule
 from .sources import FileRecord, Location
 from .stats import (
@@ -56,6 +57,10 @@ LIMITATIONS = [
     "近接は、語の後ろに ID と値の 2 つだけが並ぶ行しか拾わない。文の中に書かれた値は拾わない。",
     "LLM を使わないので、文脈全体を読んで判断することはしない。決まった手がかり"
     "（形式、ラベル、表の構造、近くの語）の無い書き方は拾えない。",
+    "見落としの確認は、検出ではない。対象にするのは、認証を示す語と同じ行か次の行にある、"
+    "英字と数字の両方を含む 8 文字以上の並びだけで、英字だけ・数字だけの値、日本語の値、"
+    "語から離れた値は出ない。出すのは、語の種類ごとに選んだ数までで、"
+    "対象の大半は認証情報でない文字列になる。",
     "日本語の値は、「合言葉」などのラベルに続く短いものしか拾わない。",
     "見出しの無い CSV やシートでは、列の見出しを手がかりにした検出が効かない。",
     "画像、添付ファイル、Word・PowerPoint・PDF の中身は見ない"
@@ -75,6 +80,8 @@ LIMITATIONS = [
     "ファイル名やディレクトリ名に書かれた値は、検出できたものだけを伏せ、"
     "検出できなかったものは場所の表示にそのまま出る。シート名は検出にかけず、"
     "ほかの場所で検出した値と同じ文字列だけを伏せる。",
+    "見落としの確認で選んだ箇所の値も、パス・シート名を含む出力のすべての出現を伏せる。"
+    "選ばなかった対象の値は、伏せる値に追加しない。",
     "EUC-JP と BOM の無い UTF-16 は自動では判定しない（設定で文字コードを指定する）。",
     "CSV は 1 件ずつ読むが、1 件の大きさに比例したメモリを使う。Excel はシートを 1 行ずつ読むが、"
     "共有文字列の全体をメモリに持つ。値の見つかったテキストのファイルと CSV の件・Excel の行は、"
@@ -114,6 +121,7 @@ class ScanResult:
     exit_code: int
     started_at: datetime
     label_stats: StatsSummary | None = None
+    review: ReviewSummary | None = None
 
 
 def group_findings(hits: list[Hit], masker: Masker) -> list[Finding]:
@@ -414,6 +422,7 @@ def render_html(result: ScanResult, masker: Masker) -> str:
     for anchor, label in (
         ("summary", "概要"),
         ("findings", "検出の一覧"),
+        ("review", "見落としの確認"),
         ("files", "未検査のファイルと警告"),
         ("stats", "取りこぼしの集計"),
         ("limits", "この検査で分からないこと"),
@@ -558,6 +567,7 @@ def render_html(result: ScanResult, masker: Masker) -> str:
         lines.append("</article>")
     lines += [
         "</div></section>",
+        _review_html(result.review, masker),
         '<section id="files"><h2>未検査・一部のみ検査のファイルと警告</h2>',
     ]
     listed = sorted((r for r in records if r.status != "scanned"), key=lambda r: (r.status, r.path))
@@ -601,6 +611,74 @@ def render_html(result: ScanResult, masker: Masker) -> str:
         "</div></body></html>"
     )
     return "\n".join(lines) + "\n"
+
+
+def _review_html(review: ReviewSummary | None, masker: Masker) -> str:
+    if review is None:
+        review = Review().summarize(masker)
+    lines = [
+        '<section id="review"><h2>見落としの確認<small>'
+        "検出しなかった、パスワードらしい文字列（検出の件数と終了コードには入れていない）"
+        "</small></h2>",
+        "<p>認証を示す語と同じ行か次の行にあって、検出しなかった、"
+        "英字と数字の両方を含む 8〜64 文字の並びを、"
+        f"語の種類ごとに最大 {review.limit:,} 件まで選んで並べている。"
+        "大半は ID や製品名などなので、文脈を見て怪しいものだけ、"
+        "元のデータを開いて確かめる。</p>",
+    ]
+    for label, group in zip(KIND_LABELS, review.kinds, strict=True):
+        suffix = ""
+        if group.count and review.limit:
+            suffix = (
+                "（すべて表示）"
+                if group.count == len(group.items)
+                else f"（うち {len(group.items):,} 件を表示）"
+            )
+        lines.append(
+            f'<p class="group">{_text(label)}<small>'
+            f"候補 {group.count:,} 件{_text(suffix)}</small></p>"
+        )
+        if review.limit == 0:
+            lines.append("<p>箇所は出していません（選ぶ数が 0）</p>")
+        elif not group.items:
+            lines.append("<p>候補はありません。</p>")
+        else:
+            lines.append(
+                '<table class="grid"><tr><th>場所</th><th>伏せ字</th><th>前後の文脈</th></tr>'
+            )
+            for item in group.items:
+                lines.append(
+                    f"<tr><td>{_where_html(item.location, masker)}</td>"
+                    f'<td class="mono">{_text(item.masked_value)}</td>'
+                    f"<td>{_context_html(item.context_parts)}</td></tr>"
+                )
+            lines.append("</table>")
+    lines.append("</section>")
+    return "\n".join(lines)
+
+
+def _review_json(review: ReviewSummary | None, masker: Masker) -> dict:
+    if review is None:
+        review = Review().summarize(masker)
+    return {
+        "limit": review.limit,
+        "kinds": [
+            {
+                "kind": group.kind,
+                "count": group.count,
+                "items": [
+                    {
+                        **_location_json(item.location, masker),
+                        "masked_value": item.masked_value,
+                        "length": item.length,
+                        "context": item.context,
+                    }
+                    for item in group.items
+                ],
+            }
+            for group in review.kinds
+        ],
+    }
 
 
 def _pattern_display(pattern: str) -> str:
@@ -784,6 +862,7 @@ def render_json(result: ScanResult, masker: Masker) -> str:
             for w in r.warnings
         ],
         "label_stats": _stats_json(result.label_stats, masker),
+        "review": _review_json(result.review, masker),
     }
     return json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
 
