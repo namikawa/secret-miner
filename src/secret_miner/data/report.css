@@ -124,3 +124,17 @@ footer { margin-top: 36px; color: var(--muted); font-size: .86rem; border-top: 1
   .toggle + label::before { content: ""; }
   .tile, .panel, .finding, table.grid tr { break-inside: avoid; }
 }
+
+/* 伏せ字なしのレポートだけで使う。長い値も枠の中で折り返す。 */
+.unmasked .value, .unmasked table.grid td.mono {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.unmasked .unmasked-warning {
+  border: 3px solid #b42318;
+  background: #fff0ed;
+  color: #8a1c13;
+  font-weight: 700;
+  font-size: 1.1em;
+}

@@ -94,6 +94,7 @@ def build_dataset(root, f: FakeFactory) -> tuple[list[tuple[str, int]], str]:
     return planted, phrase
 
 
+@pytest.mark.usefixtures("unmasked_reports")
 def test_no_label_fragments_in_any_output(tmp_path, capsys, monkeypatch):
     monkeypatch.chdir(tmp_path)
     f = FakeFactory(seed=43)
@@ -130,6 +131,7 @@ def test_no_label_fragments_in_any_output(tmp_path, capsys, monkeypatch):
         assert not (fragments(phrase) & fragments(text)), name
 
 
+@pytest.mark.usefixtures("unmasked_reports")
 @pytest.mark.parametrize("where", ["text", "csv"])
 @pytest.mark.parametrize("opener,closer", [("【", "】"), ("（", "）"), ('"', '"'), ("『", "』")])
 def test_wrapped_phrase_and_bare_repeat_are_masked(

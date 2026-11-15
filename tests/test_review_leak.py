@@ -16,6 +16,7 @@ from secret_miner.rules import load_labels
 from secret_miner.sources import Unit
 
 
+@pytest.mark.usefixtures("unmasked_reports")
 @pytest.mark.parametrize("wide", [False, True])
 def test_selected_values_never_leak_in_any_output(tmp_path, scan, wide):
     f = FakeFactory(481)
@@ -48,7 +49,11 @@ def test_selected_values_never_leak_in_any_output(tmp_path, scan, wide):
     assert not doc["findings"]
     assert sum(k["count"] for k in doc["review"]["kinds"]) == 18
     assert all(len(k["items"]) == k["count"] for k in doc["review"]["kinds"])
-    outputs = {p.name: p.read_text(encoding="utf-8") for p in run.run_dir.iterdir()}
+    outputs = {
+        p.name: p.read_text(encoding="utf-8")
+        for p in run.run_dir.iterdir()
+        if p.name != "report-unmasked.html"
+    }
     outputs.update(
         {
             "json strings": "\0".join(json_strings(doc)),
@@ -65,6 +70,7 @@ def test_selected_values_never_leak_in_any_output(tmp_path, scan, wide):
         assert item["masked_value"] in item["context"]
 
 
+@pytest.mark.usefixtures("unmasked_reports")
 def test_selected_value_hides_prefix_and_locations(tmp_path, scan):
     f = FakeFactory(482)
     prefix_value = "acme" + "2026"
@@ -145,6 +151,7 @@ def test_context_edges_and_long_overlapping_values_are_masked():
     assert context_text(parts).startswith("…") and context_text(parts).endswith("…")
 
 
+@pytest.mark.usefixtures("unmasked_reports")
 def test_input_stays_html_text_in_review(tmp_path, scan):
     value = FakeFactory(486).mixed(14)
     path = 'メモ<&".txt'
@@ -161,6 +168,7 @@ def test_input_stays_html_text_in_review(tmp_path, scan):
     assert '<mark class="hit">•••（14 文字・英大／英小／数字）</mark>' in run.html
 
 
+@pytest.mark.usefixtures("unmasked_reports")
 @pytest.mark.parametrize("side", ["before", "after"])
 def test_clipped_detected_value_spans_never_leak(tmp_path, scan, side):
     f = FakeFactory(498)
@@ -179,7 +187,11 @@ def test_clipped_detected_value_spans_never_leak(tmp_path, scan, side):
     assert finding["length"] == len(value) == 169
     (group, _, _) = run.findings["review"]["kinds"]
     assert group["count"] == len(group["items"]) == 1
-    outputs = {p.name: p.read_text(encoding="utf-8") for p in run.run_dir.iterdir()}
+    outputs = {
+        p.name: p.read_text(encoding="utf-8")
+        for p in run.run_dir.iterdir()
+        if p.name != "report-unmasked.html"
+    }
     outputs.update(
         {
             "json strings": "\0".join(json_strings(run.findings)),
@@ -191,6 +203,7 @@ def test_clipped_detected_value_spans_never_leak(tmp_path, scan, side):
     assert_no_fragments([(value, 0), (selected, 0)], outputs)
 
 
+@pytest.mark.usefixtures("unmasked_reports")
 @pytest.mark.parametrize("side", ["before", "after"])
 @pytest.mark.parametrize("word_side", ["head", "tail"])
 def test_clipped_value_detected_in_another_file_never_leaks(tmp_path, scan, side, word_side):
@@ -209,7 +222,11 @@ def test_clipped_value_detected_in_another_file_never_leaks(tmp_path, scan, side
     (group, _, _) = run.findings["review"]["kinds"]
     assert group["count"] == len(group["items"]) == 1
     assert group["items"][0]["path"] == "b.txt"
-    outputs = {p.name: p.read_text(encoding="utf-8") for p in run.run_dir.iterdir()}
+    outputs = {
+        p.name: p.read_text(encoding="utf-8")
+        for p in run.run_dir.iterdir()
+        if p.name != "report-unmasked.html"
+    }
     outputs.update(
         {
             "json strings": "\0".join(json_strings(run.findings)),
@@ -221,6 +238,7 @@ def test_clipped_value_detected_in_another_file_never_leaks(tmp_path, scan, side
     assert_no_fragments([(value, 0), (selected, 0)], outputs)
 
 
+@pytest.mark.usefixtures("unmasked_reports")
 def test_review_snapshot_edges_keep_japanese_text(tmp_path, scan):
     value = FakeFactory(500).mixed(12)
     (tmp_path / "a.txt").write_text(

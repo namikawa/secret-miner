@@ -9,6 +9,7 @@ from test_leak import assert_no_fragments, format_fragments, json_strings
 from xlsx_builder import Sheet, rows, write_book
 
 
+@pytest.mark.usefixtures("unmasked_reports")
 def test_no_structure_fragments_in_any_output(tmp_path, scan):
     f = FakeFactory(419)
     values = [f.mixed(14) for _ in range(8)]
@@ -43,12 +44,17 @@ def test_no_structure_fragments_in_any_output(tmp_path, scan):
         "label-password",
         "label-secret",
     }
-    outputs = {p.name: p.read_text(encoding="utf-8") for p in run.run_dir.iterdir() if p.is_file()}
+    outputs = {
+        p.name: p.read_text(encoding="utf-8")
+        for p in run.run_dir.iterdir()
+        if p.is_file() and p.name != "report-unmasked.html"
+    }
     outputs.update(stdout=run.stdout, stderr=run.stderr, decoded="\0".join(json_strings(doc)))
     assert_no_fragments([(v, 0) for v in values], outputs, format_fragments())
     assert json.loads(outputs["findings.json"]) == doc
 
 
+@pytest.mark.usefixtures("unmasked_reports")
 @pytest.mark.parametrize("where", ["text", "csv", "xlsx", "broken_csv"])
 @pytest.mark.parametrize("template", ["認証 alice {v}", "パスワード\n{v}"])
 def test_dropped_structure_value_is_still_masked(tmp_path, scan, where, template):
@@ -99,6 +105,10 @@ def test_dropped_structure_value_is_still_masked(tmp_path, scan, where, template
     (finding,) = doc["findings"]
     assert (finding["length"], finding["rule_ids"]) == (len(fake.value), [fake.rule_id])
     assert {place["kind"] for place in finding["locations"]} >= {"path"}
-    outputs = {p.name: p.read_text(encoding="utf-8") for p in run.run_dir.iterdir() if p.is_file()}
+    outputs = {
+        p.name: p.read_text(encoding="utf-8")
+        for p in run.run_dir.iterdir()
+        if p.is_file() and p.name != "report-unmasked.html"
+    }
     outputs.update(stdout=run.stdout, stderr=run.stderr, decoded="\0".join(json_strings(doc)))
     assert_no_fragments([(value, 0)], outputs, format_fragments())

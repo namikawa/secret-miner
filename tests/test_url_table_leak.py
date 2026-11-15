@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import json
 
+import pytest
 from fakes import FakeFactory
 from test_leak import assert_no_fragments, format_fragments, json_strings
 
@@ -94,6 +95,7 @@ def build_dataset(root, f: FakeFactory) -> tuple[list[tuple[str, int]], list[str
     return planted, dropped
 
 
+@pytest.mark.usefixtures("unmasked_reports")
 def test_no_url_and_table_fragments_in_any_output(tmp_path, capsys, monkeypatch):
     monkeypatch.chdir(tmp_path)
     f = FakeFactory(seed=73)
@@ -139,6 +141,7 @@ def test_no_url_and_table_fragments_in_any_output(tmp_path, capsys, monkeypatch)
     assert_no_fragments(planted, outputs, format_fragments())
 
 
+@pytest.mark.usefixtures("unmasked_reports")
 def test_values_found_before_reread_are_masked(tmp_path, capsys, monkeypatch):
     """引用符が崩れた CSV をテキストとして読み直しても、表の列だけで見つけた値は伏せる。"""
     monkeypatch.chdir(tmp_path)

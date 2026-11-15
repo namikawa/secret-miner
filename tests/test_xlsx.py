@@ -558,6 +558,7 @@ def test_max_xlsx_config_default_and_fraction():
     assert cli.parse_config({"scan": {"max_xlsx_mb": 0.5}}).scan.max_xlsx_bytes == 1 << 19
 
 
+@pytest.mark.usefixtures("unmasked_reports")
 def test_no_excel_fragments_in_any_output(tmp_path, scan):
     f = FakeFactory(708)
     values = [f.mixed(16) for _ in range(5)]
@@ -613,6 +614,7 @@ def test_no_excel_fragments_in_any_output(tmp_path, scan):
         [(v, 0) for v in values + bad_values],
         {
             "report": result.report,
+            "report.html": result.html,
             "json": "\0".join(json_strings(result.findings)),
             "stdout": result.stdout,
             "stderr": result.stderr,

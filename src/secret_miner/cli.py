@@ -27,7 +27,9 @@ from .report import (
     group_findings,
     render_html,
     render_json,
+    render_unmasked_html,
     write_private,
+    write_unmasked_private,
 )
 from .review import DEFAULT_LIMIT, Review
 from .rules import (
@@ -131,6 +133,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         type=_review_limit,
         help="見落としの確認で語の種類ごとに選ぶ数（既定: 20）",
+    )
+    scan.add_argument(
+        "--unmasked-report",
+        action="store_true",
+        help="値を伏せないレポート report-unmasked.html も出す（管理者が確かめる用。共有しない）",
     )
     return parser
 
@@ -540,7 +547,7 @@ def run_scan(args: argparse.Namespace) -> int:
         hits.extend(_settle(found, policy, allowed_path))
 
     masker = Masker(hits, labels.all_words, raw_hits, reset_hits, review.selected_values())
-    findings = group_findings(hits, masker)
+    findings = group_findings(hits, masker, retain_hits=args.unmasked_report)
 
     inspected = sum(1 for r in records if r.inspected)
     incomplete = any(r.status in ("partial", "unscanned") for r in records)
@@ -563,7 +570,7 @@ def run_scan(args: argparse.Namespace) -> int:
         review.summarize(masker),
     )
 
-    # ここから後に出す文字列は、検出した値と見落としの確認で選んだ値を伏せてから出す
+    # 標準出力・標準エラーは、検出した値と見落としの確認で選んだ値を必ず伏せる
     def say(message: str, stream=sys.stdout) -> None:
         print(masker.mask_text(message), file=stream)
 
@@ -574,6 +581,27 @@ def run_scan(args: argparse.Namespace) -> int:
     except OSError as exc:
         say(f"エラー: レポートを書き出せません（{type(exc).__name__}）", sys.stderr)
         return 2
+
+    if args.unmasked_report:
+        unmasked_path = os.path.join(run_dir, "report-unmasked.html")
+        try:
+            write_unmasked_private(
+                unmasked_path,
+                render_unmasked_html(result, masker, review),
+                lambda path: say(
+                    "エラー: 書きかけの伏せ字なしのレポートが残っています。手で消してください: "
+                    + path,
+                    sys.stderr,
+                ),
+            )
+        except OSError as exc:
+            say(f"エラー: 伏せ字なしのレポートを書き出せません（{type(exc).__name__}）", sys.stderr)
+            return 2
+        say(
+            "警告: 値をそのまま含むレポートを書き出しました。"
+            "共有せず、確認が済んだら消してください",
+            sys.stderr,
+        )
 
     for line in file_messages(records, masker):
         say(line, sys.stderr)
@@ -588,6 +616,8 @@ def run_scan(args: argparse.Namespace) -> int:
     summary = "・".join(f"{CONFIDENCE_LABEL[k]} {counts[k]:,}" for k in ("high", "medium", "low"))
     say(f"検出: {len(findings):,} 件（{summary}）")
     say(f"レポート: {os.path.join(run_dir, 'report.html')}")
+    if args.unmasked_report:
+        say(f"レポート（伏せ字なし）: {unmasked_path}")
     return exit_code
 
 

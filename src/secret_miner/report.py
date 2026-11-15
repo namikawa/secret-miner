@@ -1,8 +1,8 @@
 """同じ値のまとめ（7.3）、場所の示し方（7.2）、report.html と findings.json（8 章）、
 取りこぼしの集計（12.1）と見落としの確認（12.4）の表示。
 
-値の平文と、値から作ったハッシュは、どの出力にも書かない。入力由来の文字列は Masker を
-通し、文脈は区間の並びとして保持する。
+値の平文は、明示して作る report-unmasked.html だけに書く。値から作ったハッシュは
+出力しない。通常の出力は Masker を通し、文脈は区間の並びとして保持する。
 """
 
 from __future__ import annotations
@@ -11,16 +11,17 @@ import html
 import json
 import os
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from importlib import resources
 
 from . import __version__
 from .detectors import Hit
-from .mask import ContextPart, Masker, context_text, literal
+from .mask import CONTEXT_WIDTH, ContextPart, Masker, char_classes, context_text, literal
 from .review import KIND_LABELS, Review, ReviewSummary
 from .rules import CONFIDENCE_LABEL, CONFIDENCE_RANK, Rule
-from .sources import FileRecord, Location
+from .sources import FileRecord, Location, Unit
 from .stats import (
     DISCARD_REASONS,
     OUTCOME_LABEL,
@@ -96,6 +97,8 @@ class Place:
     confidence: str
     rule_ids: list[str]
     context_parts: list[ContextPart]
+    # 明示した実行でだけ保持する。通常の HTML と JSON は参照しない。
+    hit: Hit | None = field(default=None, repr=False, compare=False)
 
     @property
     def context(self) -> str:
@@ -124,7 +127,7 @@ class ScanResult:
     review: ReviewSummary | None = None
 
 
-def group_findings(hits: list[Hit], masker: Masker) -> list[Finding]:
+def group_findings(hits: list[Hit], masker: Masker, *, retain_hits: bool = False) -> list[Finding]:
     """同じ値（元の文字列から切り出した値）を 1 件にまとめ、確度の高い順に番号を付ける。"""
     groups: dict[str, list[tuple[Place, Hit]]] = {}
     for hit in hits:
@@ -135,6 +138,7 @@ def group_findings(hits: list[Hit], masker: Masker) -> list[Finding]:
             context_parts=row_context_parts(hit, masker)
             if hit.row is not None
             else masker.context_parts(hit.unit, hit),
+            hit=hit if retain_hits else None,
         )
         groups.setdefault(hit.value, []).append((place, hit))
 
@@ -174,6 +178,10 @@ def group_findings(hits: list[Hit], masker: Masker) -> list[Finding]:
 def column_name(location: Location, masker: Masker) -> str | None:
     """列名を出してよければ名前を、それ以外は None を返す（7.1 の列名の規則）。"""
     name = location.column_name
+    if isinstance(masker, _UnmaskedDisplay):
+        # 名前の条件はかけないが、空の名前は列番号で示す
+        name = name.strip() if name is not None else ""
+        return literal(name[:COLUMN_NAME_MAX]) if name else None
     # 両端の空白を含む値も照らせるよう、空白を除く前の名前でも、検出した値を含むかを見る
     if name is None or masker.mask_text(name) != name:
         return None
@@ -304,7 +312,7 @@ def _input_text(text: str, masker: Masker) -> str:
 
 
 def _text(text: object, masker: Masker | None = None) -> str:
-    """HTML のテキストを書く唯一の境界。入力由来なら制御文字と値も伏せる。"""
+    """HTML のテキストを書く唯一の境界。入力由来なら制御文字を可視化し、通常版は値も伏せる。"""
     value = str(text)
     if masker is not None:
         value = _input_text(value, masker)
@@ -316,7 +324,12 @@ def _rule_text(text: str, rule: Rule, masker: Masker) -> str:
 
 
 def _rule_ids(ids: list[str], masker: Masker) -> list[str]:
-    return [_input_text(rid, masker) if rid in masker.user_rule_ids else rid for rid in ids]
+    return [
+        _input_text(rid, masker)
+        if rid in masker.user_rule_ids or isinstance(masker, _UnmaskedDisplay)
+        else rid
+        for rid in ids
+    ]
 
 
 def _counts(findings: list[Finding]) -> dict[str, int]:
@@ -384,8 +397,82 @@ def _breakdown_html(title: str, counts: dict[str, Counter[str]], labels: dict[st
     return f'<div class="panel"><h3>{_text(title)}</h3>{body}</div>'
 
 
+class _UnmaskedDisplay:
+    """伏せ字なしの HTML の内部だけで使う表示。共有の Masker には渡さない。"""
+
+    user_rule_ids: frozenset[str] = frozenset()
+
+    @staticmethod
+    def mask_text(text: str) -> str:
+        return literal(text)
+
+    @staticmethod
+    def mask_value(value: str, show_prefix: int) -> str:
+        return f"{literal(value)}（{len(value):,} 文字・{char_classes(value)}）"
+
+    @staticmethod
+    def window_parts(
+        text: str, start: int, end: int, *, cut_head: bool = False, cut_tail: bool = False
+    ) -> list[ContextPart]:
+        ws, we = max(0, start - CONTEXT_WIDTH), min(len(text), end + CONTEXT_WIDTH)
+        parts = [ContextPart("…")] if ws > 0 or cut_head else []
+        parts.extend(
+            [
+                ContextPart(literal(text[ws:start])),
+                ContextPart(literal(text[start:end]), "hit"),
+                ContextPart(literal(text[end:we])),
+            ]
+        )
+        if we < len(text) or cut_tail:
+            parts.append(ContextPart("…"))
+        return parts
+
+    def context_parts(self, unit: Unit, hit: Hit) -> list[ContextPart]:
+        return self.window_parts(unit.text, hit.start, hit.end)
+
+    @staticmethod
+    def excerpt_parts(unit: Unit, ws: int, we: int) -> list[ContextPart]:
+        return [
+            ContextPart(
+                ("…" if ws > 0 else "")
+                + literal(unit.text[ws:we])
+                + ("…" if we < len(unit.text) else "")
+            )
+        ]
+
+    def finding_value(self, finding: Finding) -> str:
+        hit = finding.places[0].hit
+        assert hit is not None
+        return self.mask_value(hit.value, 0)
+
+    def place_context(self, place: Place) -> list[ContextPart]:
+        hit = place.hit
+        assert hit is not None
+        return (
+            row_context_parts(hit, self)
+            if hit.row is not None
+            else self.context_parts(hit.unit, hit)
+        )
+
+
 def render_html(result: ScanResult, masker: Masker) -> str:
     """スタイルを埋め込んだ、スクリプトと外部の読み込みの無いレポート。"""
+    return _render_html(result, masker, masker)
+
+
+def render_unmasked_html(result: ScanResult, masker: Masker, review: Review) -> str:
+    """同じ番号・場所順を使い、共有の結果を書き換えず、最後の出力だけを組み立てる。"""
+    return _render_html(result, _UnmaskedDisplay(), masker, review)
+
+
+def _render_html(
+    result: ScanResult,
+    masker: Masker | _UnmaskedDisplay,
+    stats_masker: Masker,
+    raw_review: Review | None = None,
+) -> str:
+    unmasked = isinstance(masker, _UnmaskedDisplay)
+    title = "secret-miner のレポート" + ("（伏せ字なし）" if unmasked else "")
     findings, records = result.findings, result.records
     counts = _counts(findings)
     inspected = [r for r in records if r.inspected]
@@ -405,11 +492,10 @@ def render_html(result: ScanResult, masker: Masker) -> str:
         " 'none'\">",
         '<meta name="referrer" content="no-referrer">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
-        "<title>"
-        "secret-miner のレポート "
-        f"{_text(result.started_at.strftime('%Y-%m-%d %H:%M:%S'))}</title>",
-        f'<style>\n{css}</style></head><body><div class="wrap"><header>',
-        '<h1>secret-miner のレポート</h1><dl class="meta">',
+        f"<title>{title} {_text(result.started_at.strftime('%Y-%m-%d %H:%M:%S'))}</title>",
+        f"<style>\n{css}</style></head><body>"
+        + ('<div class="wrap unmasked"><header>' if unmasked else '<div class="wrap"><header>'),
+        f'<h1>{title}</h1><dl class="meta">',
     ]
     for label, value in (
         ("実行日時", result.started_at.strftime("%Y-%m-%d %H:%M:%S")),
@@ -429,9 +515,14 @@ def render_html(result: ScanResult, masker: Masker) -> str:
     ):
         lines.append(f'<li><a href="#{anchor}">{_text(label)}</a></li>')
     lines += [
-        '</ul><p class="note">このレポートは、値を伏せ字にしていますが、'
-        "ファイルのパスと前後の文を含みます。共有は、"
-        "確かめる担当者の範囲にとどめてください。</p></header>",
+        (
+            '</ul><p class="note unmasked-warning">このファイルは、見つけた値をそのまま含む。'
+            "共有しない。同期フォルダに置かない。確認が済んだら消す。</p></header>"
+            if unmasked
+            else '</ul><p class="note">このレポートは、値を伏せ字にしていますが、'
+            "ファイルのパスと前後の文を含みます。共有は、"
+            "確かめる担当者の範囲にとどめてください。</p></header>"
+        ),
         '<section id="summary"><h2>概要</h2>',
     ]
     if over:
@@ -507,11 +598,16 @@ def render_html(result: ScanResult, masker: Masker) -> str:
         + " は本物の見込みが高く、"
         + _badge("low")
         + " は弱いパスワードや会議のパスコードなど、確かめる優先度が低いもの。</li>",
-        "<li>値そのものは、このレポートに書いていない。"
-        '<span class="value">•••（12 文字・英大／英小／数字）</span>'
-        " は検出した値の伏せ字で、長さと文字の種類だけを示す。"
-        '<span class="m">•••（7 文字）</span> は、'
-        "前後の文脈にある英数字の並びを伏せたもの。</li>",
+        (
+            "<li>値は元の文字列のまま示し、長さと文字の種類を添える。"
+            "前後の文脈も伏せずに示し、その箇所の値を強調する。</li>"
+            if unmasked
+            else "<li>値そのものは、このレポートに書いていない。"
+            '<span class="value">•••（12 文字・英大／英小／数字）</span>'
+            " は検出した値の伏せ字で、長さと文字の種類だけを示す。"
+            '<span class="m">•••（7 文字）</span> は、'
+            "前後の文脈にある英数字の並びを伏せたもの。</li>"
+        ),
         "<li>値を確かめるときは、「場所」から元のデータを開く。本物なら、"
         "値を無効化・変更してから、元のデータを直す。</li></ul></div>"
         "</section>",
@@ -534,6 +630,8 @@ def render_html(result: ScanResult, masker: Masker) -> str:
         lines.append("<p>検出はありません。</p>")
     for f in findings:
         first = f.places[0]
+        value = masker.finding_value(f) if unmasked else f.masked
+        parts = masker.place_context(first) if unmasked else first.context_parts
         lines += [
             f'<article class="finding c-{_CSS_LEVEL[f.confidence]}" id="f{f.number}">',
             f'<div class="f-head"><span class="num">#{f.number}</span>'
@@ -542,9 +640,9 @@ def render_html(result: ScanResult, masker: Masker) -> str:
             '<span class="kind">'
             f"{_text(_rule_text(f.rule.kind, f.rule, masker))}</span>"
             f'<span class="count">{len(f.places):,} か所</span></div>',
-            f'<dl class="f-body"><dt>値</dt><dd><span class="value">{_text(f.masked)}</span></dd>',
+            f'<dl class="f-body"><dt>値</dt><dd><span class="value">{_text(value)}</span></dd>',
             f"<dt>場所</dt><dd>{_where_html(first.location, masker)}</dd>",
-            f"<dt>文脈</dt><dd>{_context_html(first.context_parts)}</dd>",
+            f"<dt>文脈</dt><dd>{_context_html(parts)}</dd>",
             '<dt>根拠</dt><dd><span class="rule">'
             f"{_text('・'.join(_rule_ids(first.rule_ids, masker)))}</span></dd>"
             "</dl>",
@@ -556,18 +654,19 @@ def render_html(result: ScanResult, masker: Masker) -> str:
                 '</label><ol class="more">'
             )
             for place in f.places[1:]:
+                parts = masker.place_context(place) if unmasked else place.context_parts
                 lines.append(
                     "<li>"
                     f"{_where_html(place.location, masker)} {_badge(place.confidence)} "
                     '<span class="rule">'
                     f"{_text('・'.join(_rule_ids(place.rule_ids, masker)))}</span>"
-                    f"{_context_html(place.context_parts)}</li>"
+                    f"{_context_html(parts)}</li>"
                 )
             lines.append("</ol>")
         lines.append("</article>")
     lines += [
         "</div></section>",
-        _review_html(result.review, masker),
+        _review_html(result.review, masker, raw_review),
         '<section id="files"><h2>未検査・一部のみ検査のファイルと警告</h2>',
     ]
     listed = sorted((r for r in records if r.status != "scanned"), key=lambda r: (r.status, r.path))
@@ -601,7 +700,7 @@ def render_html(result: ScanResult, masker: Masker) -> str:
         lines.append("<p>警告はありません。</p>")
     lines += [
         "</section>",
-        _stats_html(result.label_stats, masker),
+        _stats_html(result.label_stats, stats_masker),
         '<section id="limits"><h2>この検査で分からないこと</h2><ul class="limits">',
     ]
     lines += [f"<li>{_text(item)}</li>" for item in LIMITATIONS]
@@ -613,7 +712,11 @@ def render_html(result: ScanResult, masker: Masker) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _review_html(review: ReviewSummary | None, masker: Masker) -> str:
+def _review_html(
+    review: ReviewSummary | None,
+    masker: Masker | _UnmaskedDisplay,
+    raw_review: Review | None = None,
+) -> str:
     if review is None:
         review = Review().summarize(masker)
     lines = [
@@ -644,13 +747,31 @@ def _review_html(review: ReviewSummary | None, masker: Masker) -> str:
             lines.append("<p>候補はありません。</p>")
         else:
             lines.append(
-                '<table class="grid"><tr><th>場所</th><th>伏せ字</th><th>前後の文脈</th></tr>'
+                '<table class="grid"><tr><th>場所</th><th>'
+                + ("値" if raw_review is not None else "伏せ字")
+                + "</th><th>前後の文脈</th></tr>"
             )
-            for item in group.items:
+            samples = (
+                sorted(raw_review.samples(group.kind), key=lambda s: s.location.sort_key())
+                if raw_review is not None
+                else [None] * len(group.items)
+            )
+            for item, sample in zip(group.items, samples, strict=True):
+                value = item.masked_value
+                parts = item.context_parts
+                if sample is not None:
+                    value = _UnmaskedDisplay.mask_value(sample.value, 0)
+                    parts = _UnmaskedDisplay.window_parts(
+                        sample.text,
+                        sample.start,
+                        sample.end,
+                        cut_head=sample.cut_head,
+                        cut_tail=sample.cut_tail,
+                    )
                 lines.append(
                     f"<tr><td>{_where_html(item.location, masker)}</td>"
-                    f'<td class="mono">{_text(item.masked_value)}</td>'
-                    f"<td>{_context_html(item.context_parts)}</td></tr>"
+                    f'<td class="mono">{_text(value)}</td>'
+                    f"<td>{_context_html(parts)}</td></tr>"
                 )
             lines.append("</table>")
     lines.append("</section>")
@@ -901,3 +1022,26 @@ def write_private(path: str, text: str) -> None:
     finally:
         if fd != -1:
             os.close(fd)
+
+
+def write_unmasked_private(path: str, text: str, cleanup_error: Callable[[str], None]) -> None:
+    """権限 600 で新規作成し、作成後の失敗・中断では書きかけを消す。
+
+    open が失敗した場合は、既存のファイルには触れない。
+    """
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+                fd = -1
+                f.write(text)
+        finally:
+            if fd != -1:
+                os.close(fd)
+    except BaseException:
+        try:
+            os.unlink(path)
+        except OSError:
+            cleanup_error(path)
+        raise
