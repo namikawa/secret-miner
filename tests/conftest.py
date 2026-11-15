@@ -58,3 +58,24 @@ def scan(tmp_path, capsys, monkeypatch):
         return Run(code, captured.out, captured.err, run_dir)
 
     return run
+
+
+@pytest.fixture(params=[False, True], ids=["masked-only", "with-unmasked"])
+def unmasked_reports(request, monkeypatch):
+    """既存の漏れの試験を、オプションの有無で同じ期待値のまま実行する。"""
+    from secret_miner import cli
+
+    original = cli.main
+    calls = []
+
+    def run(argv):
+        if request.param and argv and argv[0] == "scan":
+            argv = [*argv, "--unmasked-report"]
+            calls.append(argv)
+        return original(argv)
+
+    monkeypatch.setattr(cli, "main", run)
+    monkeypatch.setattr(sys.modules[__name__], "main", run)
+    yield
+    # 差し替えた入口を通らない呼び方だと、オプションを付けた回が付けずに流れてしまう
+    assert not request.param or calls, "オプションを付けた実行がありません"

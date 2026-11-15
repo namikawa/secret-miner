@@ -169,6 +169,7 @@ def build_dataset(root, f: FakeFactory) -> list[tuple[str, int]]:
     return planted
 
 
+@pytest.mark.usefixtures("unmasked_reports")
 def test_no_fragments_in_any_output(tmp_path, capsys, monkeypatch):
     monkeypatch.chdir(tmp_path)
     f = FakeFactory(seed=7)
@@ -200,6 +201,7 @@ def test_no_fragments_in_any_output(tmp_path, capsys, monkeypatch):
     assert_no_fragments(planted, outputs, format_fragments())
 
 
+@pytest.mark.usefixtures("unmasked_reports")
 def test_no_fragments_in_error_paths(tmp_path, capsys, monkeypatch):
     monkeypatch.chdir(tmp_path)
     f = FakeFactory(seed=11)
@@ -231,6 +233,7 @@ def test_no_fragments_in_error_paths(tmp_path, capsys, monkeypatch):
     )
 
 
+@pytest.mark.usefixtures("unmasked_reports")
 @pytest.mark.parametrize("where", ["file", "dir"])
 def test_contained_value_elsewhere_is_masked(tmp_path, capsys, monkeypatch, where):
     """他の検出に含まれて 1 件にまとめた値（URL の中の API キー）も、別の場所では伏せる。
@@ -326,6 +329,7 @@ words = ["担当者コード"]
 """
 
 
+@pytest.mark.usefixtures("unmasked_reports")
 def test_no_fragments_with_user_rules(tmp_path, capsys, monkeypatch):
     """利用者の規則で検出した値も、すべての出力に断片を残さない（PR 5 の受け入れ基準 5）。"""
     monkeypatch.chdir(tmp_path)
