@@ -122,24 +122,24 @@ def test_first_row_is_header_even_without_words(tmp_path, scan):
     gh = FakeFactory().github()
     write(
         tmp_path / "chat.csv",
-        f"message_role,text\nuser,こんにちは\nassistant,キーは {gh.value} です\n",
+        f"role,content\nuser,こんにちは\nassistant,キーは {gh.value} です\n",
     )
     run = scan("chat.csv")
     (loc,) = locations(run, "github-token")
-    assert (loc["row"], loc["column_index"], loc["column_name"]) == (3, 2, "text")
-    assert "3 行目・text 列・" in loc["display"]
+    assert (loc["row"], loc["column_index"], loc["column_name"]) == (3, 2, "content")
+    assert "3 行目・content 列・" in loc["display"]
 
 
 def test_header_search_stops_after_twenty_rows(tmp_path, scan):
     gh = FakeFactory().github()
-    rows = ["message_role,text"]
+    rows = ["role,content"]
     rows += [f"user,質問 {i}" if i % 2 else f"assistant,回答 {i}" for i in range(2, 25)]
     rows += ["user,パスワード", f"assistant,キーは {gh.value} です"]
     write(tmp_path / "chat.csv", "\n".join(rows) + "\n")
     run = scan("chat.csv")
     (loc,) = locations(run, "github-token")
     assert loc["row"] == 26
-    assert loc["column_name"] == "text"
+    assert loc["column_name"] == "content"
 
 
 def test_title_row_header_search_is_limited_to_twenty_rows(tmp_path, scan):

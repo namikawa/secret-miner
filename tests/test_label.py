@@ -363,7 +363,7 @@ def test_bold_label_before_weak_password_and_footnote(unit_of, where):
 @pytest.mark.parametrize(
     "heading",
     [
-        "Basic Autofill",
+        "Basic Tutorial",
         "API Key Rotation",
         "Access Token Lifetime",
         "Secret Manager",
@@ -496,7 +496,7 @@ def test_particles_only_after_ha_or_space():
 @pytest.mark.parametrize(
     "text",
     [
-        'var token = props.getProperty("Cw_Token");',
+        'var token = props.getProperty("App_Token");',
         "token = config.token;",
         "const token = getToken();",
         "token = os.getenv(TOKEN_NAME)",
