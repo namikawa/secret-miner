@@ -1,9 +1,9 @@
-"""既知形式の規則をそろえたこと（PR 2）の試験。
+"""既知形式の規則の試験。
 
-- 受け入れ基準 1: すべての規則が出典・版・試験用の値の型を持ち、型から作った値を、前後が日本語・
+- すべての規則が出典・版・試験用の値の型を持ち、型から作った値を、前後が日本語・
   全角・JSON の文字列の中・CSV の欄の中で、期待どおりの規則・位置・確度で検出する。規則ごとの負例
-- 受け入れ基準 2: Python で意味が変わる記法を使う規則は、規則の ID を示して読み込み時に誤りになる
-- 受け入れ基準 3: AWS のアクセスキー ID は、単独なら「中」、前後 3 行以内の 40 文字の値と
+- Python で意味が変わる記法を使う規則は、規則の ID を示して読み込み時に誤りになる
+- AWS のアクセスキー ID は、単独なら「中」、前後 3 行以内の 40 文字の値と
   組なら両方「高」
 - コマンドの引数の正例と、変数の参照・ひな形を外すこと。含む区間のまとめ方
 """
@@ -90,7 +90,7 @@ def test_example_classes_are_documented():
 
 
 # ---------------------------------------------------------------------------
-# 受け入れ基準 1: 型から作った値を、4 つの書き方の中で検出する
+# 型から作った値を、4 つの書き方の中で検出する
 
 
 @pytest.mark.parametrize("rule", RULES, ids=lambda r: r.id)
@@ -298,7 +298,7 @@ def test_placeholders_are_not_values(rule_id, form, placeholder):
 
 
 # ---------------------------------------------------------------------------
-# 受け入れ基準 3: AWS の組と、公開例の除外
+# AWS の組と、公開例の除外
 
 
 def aws_id(f: FakeFactory) -> str:
@@ -409,7 +409,7 @@ def test_aws_pair_in_csv_field_only_within_the_field(tmp_path):
         writer = csv.writer(fh)
         writer.writerow(["メモ", "メモ2"])
         writer.writerow([f"ID\n{key}\n値\n{secret}", "x"])
-        writer.writerow([key, secret])  # 別の欄の組は、表の検出器（PR 3）が扱う
+        writer.writerow([key, secret])  # 別の欄の組は、表の検出器が扱う
     entry = Entry(str(path), str(path), "keys.csv", "csv")
     record = FileRecord(path=str(path))
     found = {}
@@ -539,7 +539,7 @@ def test_same_position_still_merged_with_higher_confidence():
 
 
 # ---------------------------------------------------------------------------
-# 受け入れ基準 2: Python で意味が変わる記法は、規則の ID を示して誤りにする
+# Python で意味が変わる記法は、規則の ID を示して誤りにする
 
 
 def _item(**over):

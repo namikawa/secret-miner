@@ -1,4 +1,4 @@
-"""PR 7 の受け入れ基準 1〜8: 構成、集計、HTML の安全、伏せ字、操作と印刷。"""
+"""HTML のレポート（8 章）: 構成、集計、HTML の安全、伏せ字、操作と印刷。"""
 
 from __future__ import annotations
 

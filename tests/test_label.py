@@ -1,4 +1,4 @@
-"""ラベルと値の検出器（6.2・6.3・6.7・6.8）。PR 3a の受け入れ基準 1〜3。
+"""ラベルと値の検出器（6.2・6.3・6.7・6.8）。
 
 正例と負例は、テキストの中と CSV の欄の中の両方で確かめる。値は試験の実行時に作る。
 """
@@ -76,7 +76,7 @@ def label_values(text: str) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# 受け入れ基準 1: 正例と確度（テキストと CSV の欄）
+# 正例と確度（テキストと CSV の欄）
 
 PW, SECRET = "label-password", "label-secret"
 POSITIVES = [
@@ -122,7 +122,7 @@ def test_positive(unit_of, where, template, value, conf, rule_id):
 
 
 # ---------------------------------------------------------------------------
-# 受け入れ基準 2: 負例
+# 負例
 
 NEGATIVES = [
     "パスワードは別途お送りします",
@@ -754,7 +754,7 @@ def test_free_form_rules_detect_four_chars(text, value, rule_id):
 
 
 # ---------------------------------------------------------------------------
-# 受け入れ基準 3: URL の範囲と、URL の中のラベル（6.4）
+# URL の範囲と、URL の中のラベル（6.4）
 
 
 @pytest.mark.parametrize(
@@ -830,7 +830,7 @@ def test_no_label_in_template_right_after_url(unit_of, where, text):
     ],
 )
 def test_bracket_label_not_after_url(text):
-    """URL に続かない `<PW>` は、今までどおり括弧で囲んだラベルとして読む。"""
+    """URL に続かない `<PW>` は、括弧で囲んだラベルとして読む。"""
     assert label_values(text.format(v=STRONG)) == [STRONG]
 
 
@@ -920,7 +920,7 @@ def test_cli_label_in_path(tmp_path, scan):
     assert STRONG not in run.stdout + run.stderr + run.report
 
 
-# PR 4a: 直後の包みと JSON の文字列の中の JSON
+# 直後の包みと JSON の文字列の中の JSON
 IMMEDIATE_POSITIVES = [
     ("パスワード「{v}」で入れます", STRONG, "medium", PW),
     ("初期パスワード（{v}）を入力", STRONG, "medium", PW),

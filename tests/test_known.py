@@ -1,6 +1,6 @@
-"""既知形式の検出器（PR 1 の代表 12 種）の正例と負例。PR 1 の受け入れ基準 2。
+"""既知形式の検出器（代表的な規則 12 種）の正例と負例。
 
-PR 2 で足した規則を含むすべての規則の試験は test_known_rules.py にある。
+すべての規則の試験は test_known_rules.py にある。
 """
 
 from __future__ import annotations

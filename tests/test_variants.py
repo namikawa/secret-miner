@@ -1,6 +1,6 @@
-"""変形の試験（12.2）。PR 3c の受け入れ基準 1。
+"""変形の試験（12.2）。
 
-ラベルと値の正例（PR 3a。test_label の POSITIVES）、URL の正例と表の正例（PR 3b。test_url の
+ラベルと値の正例（test_label の POSITIVES）、URL の正例と表の正例（test_url の
 POSITIVES と、下の TABLE_FORMS）のそれぞれに、次の変形を機械的にかけ、検出（値の区間・確度・
 規則の ID）が原形と変わらないことを確かめる。
 
@@ -426,7 +426,7 @@ def _run_lines(tmp_path, cases: list[LineCase]) -> Results:
 
 
 def test_label_variants(tmp_path):
-    """ラベルと値の正例（PR 3a）のすべての変形を検出する。"""
+    """ラベルと値の正例のすべての変形を検出する。"""
     cases = _line_cases(LABEL_POSITIVES, url=False)
     results = _run_lines(tmp_path, [c for c in cases if not c.form.startswith("ID/PW")])
     # ID/PW は同じ値の区間に、近接の根拠も加わる。
@@ -442,13 +442,13 @@ def test_label_variants(tmp_path):
 
 
 def test_url_variants(tmp_path):
-    """URL の正例（PR 3b）のすべての変形を検出する。"""
+    """URL の正例のすべての変形を検出する。"""
     results = _run_lines(tmp_path, _line_cases(URL_POSITIVES, url=True))
     check_all("URL の中の認証情報", results)
 
 
 def test_table_variants(tmp_path):
-    """表の正例（PR 3b）のすべての変形を検出する。"""
+    """表の正例のすべての変形を検出する。"""
     results: Results = {}
     for form in TABLE_FORMS:
         row = results.setdefault(form.form, {})
@@ -473,7 +473,7 @@ def test_variant_table_is_complete():
     label_forms = {case.form for case in _line_cases(LABEL_POSITIVES, url=False)}
     url_forms = {case.form for case in _line_cases(URL_POSITIVES, url=True)}
     assert len(label_forms) >= 14 and len(url_forms) >= 15 and len(TABLE_FORMS) == 7
-    # 3a の受け入れ基準 1 の書き方がすべて入っている
+    # ラベルと値の正例の代表的な書き方がすべて入っている
     for template in [
         "パスワード：{v}",
         "パスワードは{v}です",
@@ -543,7 +543,8 @@ def test_phrase_length_out_of_bounds(tmp_path, label_word, length, boundary, whe
     assert _phrase_hits(tmp_path, text, where) == []
 
 
-# PR 4a の形は、文末や包みを追加すると条件が変わるので、指定の 6 変形だけを使う。
+# 構造と近接、直後の包み、JSON の文字列の中の JSON の正例は、
+# 文末や包みを追加すると条件が変わるので、指定の 6 変形だけを使う。
 def test_structure_variants(tmp_path):
     from test_label import ESCAPED_POSITIVES, IMMEDIATE_POSITIVES
     from test_structure import POSITIVES as STRUCTURE_POSITIVES

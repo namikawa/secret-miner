@@ -149,7 +149,7 @@ class FakeFactory:
         return Fake("private-key", v, v, 10)
 
     def all_rules(self) -> list[Fake]:
-        """PR 1 の代表 12 種の値を 1 つずつ（GitHub は 2 形式）。"""
+        """代表的な規則 12 種の値を 1 つずつ（GitHub は 2 形式）。"""
         return [
             self.private_key(),
             self.aws(),

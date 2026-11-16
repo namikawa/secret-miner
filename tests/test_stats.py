@@ -1,4 +1,4 @@
-"""取りこぼしの集計（12.1）。PR 3c の受け入れ基準 2。
+"""取りこぼしの集計（12.1）。
 
 ラベルが当たった箇所ごとの結果（値を採った、値が無かった、理由ごとに捨てた）の数と、ラベルの後ろ
 12 文字の型の上位 20 が、report.html と findings.json に出て、伏せ字を通っていることを確かめる。
@@ -381,7 +381,7 @@ def test_label_only_cells_in_csv_are_table_labels(tmp_path, scan):
 
 
 def test_prose_cell_with_label_stays_no_value(tmp_path, scan):
-    """欄の全体がラベルの語でない欄（文の中のラベル）は、今までどおり「値が無かった」と数える。"""
+    """欄の全体がラベルの語でない欄（文の中のラベル）は、「値が無かった」と数える。"""
     write_csv(tmp_path / "a.csv", [["メモ"], ["パスワードを忘れた"]])
     stats = label_stats(scan("a.csv"))
     assert (stats["labels"], stats["table_label"], stats["no_value"]) == (1, 0, 1)
@@ -415,5 +415,5 @@ def test_value_dropped_for_other_reasons_is_not_table_label(tmp_path, scan):
     run = scan("a.md")
     assert run.findings["findings"] == []
     stats = label_stats(run)
-    # 表の処理で捨てた理由は、今までどおりラベルの検出の結果で数える
+    # 表の処理で捨てた理由は、ラベルの検出の結果で数える
     assert (stats["labels"], stats["taken"], stats["table_label"]) == (1, 1, 0)

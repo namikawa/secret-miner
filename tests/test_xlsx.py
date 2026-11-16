@@ -1,4 +1,4 @@
-"""Excel の値・場所・表・リンクと、安全な失敗の分類（PR 6）。"""
+"""Excel の値・場所・表・リンクと、安全な失敗の分類。"""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""漏れの試験（12.2）。受け入れ基準 6。
+"""漏れの試験（12.2）。
 
 合成のデータにかけた後、すべての出力（report.html、findings.json を読み戻した文字列、
 標準出力、標準エラー）から、埋めた値の、見せてよい接頭辞を除く 4 文字以上の断片を探し、
@@ -113,7 +113,7 @@ def build_dataset(root, f: FakeFactory) -> list[tuple[str, int]]:
     data = root / "data"
     data.mkdir()
 
-    # テキスト: PR 1 の代表 12 種を、前後が日本語・全角・JSON の文字列の中に置き、
+    # テキスト: 代表的な規則 12 種を、前後が日本語・全角・JSON の文字列の中に置き、
     # 隣に検出されない値を置く
     lines = []
     for fake in f.all_rules():
@@ -358,7 +358,7 @@ words = ["担当者コード"]
 
 @pytest.mark.usefixtures("unmasked_reports")
 def test_no_fragments_with_user_rules(tmp_path, capsys, monkeypatch):
-    """利用者の規則で検出した値も、すべての出力に断片を残さない（PR 5 の受け入れ基準 5）。"""
+    """利用者の規則で検出した値も、すべての出力に断片を残さない。"""
     monkeypatch.chdir(tmp_path)
     f = FakeFactory(seed=23)
     (tmp_path / "conf").mkdir()

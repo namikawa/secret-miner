@@ -1,4 +1,4 @@
-"""CSV・TSV の読み込み。受け入れ基準 1（まとめ方と順序）・3・5（引用符の崩れ）。"""
+"""CSV・TSV の読み込み、まとめ方と順序、引用符の崩れ。"""
 
 from __future__ import annotations
 

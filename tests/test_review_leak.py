@@ -1,4 +1,4 @@
-"""PR 4b: 選んだ値の断片を、文脈・場所・接頭辞を含むすべての出力で伏せる。"""
+"""見落としの確認（12.3）: 選んだ値の断片を、文脈・場所・接頭辞を含むすべての出力で伏せる。"""
 
 import csv
 
@@ -75,7 +75,7 @@ def test_selected_value_hides_prefix_and_locations(tmp_path, scan):
     f = FakeFactory(482)
     prefix_value = "acme" + "2026"
     known = prefix_value + "_" + f.mixed(16)
-    # 設計書 7.1・受け入れ基準 4: 接頭辞に選んだ値を含む場合は接頭辞も伏せる。
+    # 設計書 7.1: 接頭辞に選んだ値を含む場合は接頭辞も伏せる。
     user_rules = USER_RULES.split('[[rules]]\nid = "orbit-pass"')[0]
     user_rules = (
         user_rules.replace("acme_", "acme2026_")

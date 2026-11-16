@@ -376,7 +376,7 @@ def table_label_results(
     CSV・TSV の欄の全体がラベルの語（見出しの欄、横の並びのラベルの欄）で値が無かったものと、
     Markdown の表（テキストの中と CSV・TSV の欄の中）で、欄の残りがラベルの語だけで値が無かった
     もの、見出しの語を値にしたために drop_header_words で捨てたもの（header_drops に id がある
-    もの）。それ以外の理由で捨てたものは、今までどおりに数える。
+    もの）。それ以外の理由で捨てたものは含めない。
     """
     matcher = matcher_for(labels)
     label_cell = unit.is_row_cell and matcher.cell_label(unit.text, whole=True) is not None
