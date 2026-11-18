@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import tomllib
+from pathlib import Path
 
 import pytest
 from fakes import FakeFactory, fragments
@@ -278,8 +280,11 @@ def test_unexpected_exception_shows_class_name_only(tmp_path, scan, monkeypatch)
 
 
 def test_help_and_version(capsys):
+    # 版は pyproject.toml と __init__.py の 2 か所に書く。ずれたらここで落ちる
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    version = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
     assert cli.main(["--version"]) == 0
-    assert "secret-miner 0.1.0" in capsys.readouterr().out
+    assert capsys.readouterr().out == f"secret-miner {version}\n"
     assert cli.main(["scan", "--help"]) == 0
     assert "--fail-on" in capsys.readouterr().out
 

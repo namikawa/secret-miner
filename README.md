@@ -26,6 +26,13 @@ uv tool install .
 secret-miner --help
 ```
 
+入れる版を選ぶときは、先にリリースのタグを checkout する。入れた後に別の版のタグで同じコマンドを実行すると、その版に入れ替わる。各版の変更は [CHANGELOG.md](CHANGELOG.md) にある。
+
+```sh
+git checkout v1.0.0
+uv tool install .
+```
+
 ## 使い方
 
 ```sh
@@ -469,6 +476,8 @@ uv run ruff format --check
 ```
 
 試験に使う偽の値と Excel のブックは、試験の実行時に作る。実在の形のトークンを、文字列のままリポジトリに置かない。例外として、Excel で偽の値を入れて保存した実物のブックを 1 つ（作成者などの情報を消したもの）、`tests/data/` に置いている。
+
+リリースごとに `vX.Y.Z` のタグと GitHub Releases を作る。手順は [docs/release.md](docs/release.md) にある。
 
 ## ライセンス
 
