@@ -4,6 +4,11 @@
 # レポートの出力先（既定）
 secret-miner-reports/
 
+# 出力先を変えたときのレポート
+report.html
+report-unmasked.html
+findings.json
+
 # Python
 __pycache__/
 *.py[cod]
