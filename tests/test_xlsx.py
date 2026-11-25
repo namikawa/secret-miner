@@ -915,3 +915,20 @@ def test_header_after_omitted_excel_rows(tmp_path):
     sheet_rows = [r for r in read(path)[0] if isinstance(r, Row)]
     assert [r.is_header for r in sheet_rows] == [True, False, True]
     assert sheet_rows[-1].header == ["ID", "暗証番号"]
+
+
+def test_reordered_header_with_omitted_excel_cell(tmp_path, scan):
+    f = FakeFactory()
+    pw, reference = f.mixed(12), f.mixed(12)
+    body = rows([["ID", "PW", "備考"]])
+    body += row([cell("備考", "A2"), cell("PW", "C2"), cell("ID", "D2")], 2)
+    body += row(
+        [cell("試験メモ", "A3"), cell(reference, "B3"), cell(pw, "C3"), cell("試験用", "D3")],
+        3,
+    )
+    write_book(tmp_path / "a.xlsx", [Sheet(body)])
+    run = scan("a.xlsx")
+    (finding,) = run.findings["findings"]
+    assert finding["rule_ids"] == ["table-password"]
+    (loc,) = finding["locations"]
+    assert (loc["cell"], loc["column_name"]) == ("C3", "PW")

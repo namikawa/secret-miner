@@ -718,20 +718,31 @@ def header_key(cell: str) -> str:
     return word_key(strip_header_note(cell))
 
 
+def _header_keys_and_counts(cells: list[str]) -> tuple[list[str], Counter[str]] | None:
+    for cell in cells:
+        if len(cell) > HEADER_CELL_MAX and not cell.isspace():
+            return None
+    keys = [header_key(c) for c in cells if c.strip()]
+    return keys, Counter(keys)
+
+
 class HeaderTracker:
     """CSV・TSV・Excel 共通の見出しの行の判定（5.4）。
 
     - 1 行目（空でない最初の行）は、常に見出しの行にする。
     - 1 行目に語と一致する欄が無ければ、先頭の 20 行の中で、2 つ以上の欄が
       語と一致する最初の行を見出しにする（表題の行の後に表が始まる一覧のため）。
-    - それ以後は、空の行の直後の行で、2 つ以上の欄が語と一致するものだけを
-      新しい見出しにする（データの行を見出しとみなして列がずれるのを防ぐため）。
+    - 空の行の直後は、2 つ以上の欄が語と一致すれば新しい見出しにする。
+    - 空の行の直後でなくても、1 つ以上の欄が語と一致し、空でない欄を
+      語と照らす形にそろえると直前の見出しと並び順だけが違う行は、新しい見出しにする。
+      200 字を超える空でない欄を含む行や見出しは、並び順を比べない。
     - Excel で行番号が飛んだところは、空の行とみなす。
     """
 
     def __init__(self, words: frozenset[str]) -> None:
         self.words = words
         self.header: list[str] | None = None
+        self._header_order: tuple[list[str], Counter[str]] | None = None
         self.first_seen = False
         self.searching = False
         self.after_blank = False
@@ -748,6 +759,7 @@ class HeaderTracker:
         if self.searching and row > HEADER_SEARCH_ROWS:
             self.searching = False
         is_header = False
+        order = None
         if not self.first_seen:
             self.first_seen = True
             is_header = True
@@ -755,9 +767,16 @@ class HeaderTracker:
         elif (self.searching or self.after_blank) and matches >= 2:
             is_header = True
             self.searching = False
+        elif matches >= 1 and self._header_order is not None:
+            order = _header_keys_and_counts(cells)
+            if order is not None:
+                keys, counts = order
+                previous_keys, previous_counts = self._header_order
+                is_header = keys != previous_keys and counts == previous_counts
         self.after_blank = False
         if is_header:
             self.header = list(cells)
+            self._header_order = order if order is not None else _header_keys_and_counts(cells)
         return self.header, is_header
 
 
