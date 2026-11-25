@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
 from fakes import FakeFactory
+
+from secret_miner import sources
+from secret_miner.sources import HEADER_CELL_MAX, HeaderTracker
 
 
 def locations(run, rule_id):
@@ -104,6 +108,153 @@ def test_new_header_after_blank_row(tmp_path, scan):
     run = scan("list.csv")
     (loc,) = locations(run, "github-token")
     assert loc["column_name"] == "トークン"
+
+
+@pytest.mark.parametrize("suffix,delimiter", [("csv", ","), ("tsv", "\t")])
+def test_reordered_header_without_blank_row(tmp_path, scan, suffix, delimiter):
+    f = FakeFactory()
+    pw, reference = f.mixed(12), f.mixed(12)
+    rows = [["ID", "PW", "備考"], ["PW", "備考", "ID"], [pw, reference, "試験用"]]
+    name = f"list.{suffix}"
+    write(tmp_path / name, "".join(delimiter.join(row) + "\n" for row in rows))
+    run = scan(name)
+    (loc,) = locations(run, "table-password")
+    assert (loc["row"], loc["column_index"], loc["column_name"]) == (3, 1, "PW")
+    assert len(run.findings["findings"]) == 1
+    assert "PW: •••" in loc["context"]
+    assert "ID: 試験用" in loc["context"]
+
+
+def test_reordered_header_after_data_row(tmp_path, scan):
+    f = FakeFactory()
+    first, second, first_reference, second_reference = [f.mixed(12) for _ in range(4)]
+    write(
+        tmp_path / "list.csv",
+        f"ID,PW,備考\n試験用甲,{first},{first_reference}\n"
+        f"PW,備考,ID\n{second},{second_reference},試験用乙\n",
+    )
+    run = scan("list.csv")
+    assert [
+        (loc["row"], loc["column_index"], loc["column_name"])
+        for loc in locations(run, "table-password")
+    ] == [(2, 2, "PW"), (4, 1, "PW")]
+    assert len(run.findings["findings"]) == 2
+
+
+def test_reordered_header_with_normalized_names_and_blank_cells(tmp_path, scan):
+    pw = FakeFactory().mixed(12)
+    write(
+        tmp_path / "list.csv",
+        f"ID,PW（必須）,備考,,\n備考,　,ｐｗ,ID\n試験メモ,,{pw},試験用\n",
+    )
+    run = scan("list.csv")
+    (loc,) = locations(run, "table-password")
+    assert (loc["row"], loc["column_index"], loc["column_name"]) == (3, 3, "ｐｗ")
+    assert run.findings["warnings"] == []
+
+
+def test_reordered_header_can_restore_original_order(tmp_path, scan):
+    f = FakeFactory()
+    reordered, restored = f.mixed(12), f.mixed(12)
+    write(
+        tmp_path / "list.csv",
+        f"ID,PW,備考\nPW,備考,ID\n{reordered},試験メモ,試験用甲\n"
+        f"ID,PW,備考\n試験用乙,{restored},試験メモ\n",
+    )
+    run = scan("list.csv")
+    assert [
+        (loc["row"], loc["column_index"], loc["column_name"])
+        for loc in locations(run, "table-password")
+    ] == [(3, 1, "PW"), (5, 2, "PW")]
+
+
+@pytest.mark.parametrize(
+    "cells",
+    [
+        ["PW", "備考", "メモ", "ID"],
+        ["PW", "備考", "備考", "ID", "メモ"],
+        ["PW", "備考", "ID"],
+        ["PW", "備考", "ID", "ID"],
+    ],
+)
+def test_header_with_different_cells_is_not_a_reordered_header(cells):
+    tracker = HeaderTracker(frozenset({"id", "pw"}))
+    header = ["ID", "PW", "備考", "備考"]
+    assert tracker.accept(header, 1) == (header, True)
+    assert tracker.accept(cells, 2) == (header, False)
+
+
+def test_reordered_cells_without_header_words_are_not_a_header():
+    tracker = HeaderTracker(frozenset({"id", "pw"}))
+    header = ["色", "形", "素材"]
+    assert tracker.accept(header, 1) == (header, True)
+    assert tracker.accept(["素材", "色", "形"], 2) == (header, False)
+
+
+def test_reordered_header_respects_word_length_limit_and_keeps_searching():
+    tracker = HeaderTracker(frozenset({"id", "pw"}))
+    long_name = "PW※" + "注" * HEADER_CELL_MAX
+    header = ["備考", long_name]
+    reordered = ["PW", "備考"]
+    later = ["ID", "PW"]
+    assert tracker.accept(header, 1) == (header, True)
+    assert tracker.accept([long_name, "備考"], 2) == (header, False)
+    assert tracker.accept(reordered, 3) == (header, False)
+    assert tracker.accept(later, 4) == (later, True)
+
+
+@pytest.mark.parametrize(
+    "header,cells",
+    [
+        (["role", "content"], ["user", "文" * (HEADER_CELL_MAX + 1)]),
+        (["assistant", "文" * (HEADER_CELL_MAX + 1)], ["user", "了解"]),
+    ],
+)
+def test_long_cells_are_not_normalized_for_header_comparison(monkeypatch, header, cells):
+    header_key = sources.header_key
+
+    def checked_header_key(cell):
+        assert len(cell) <= HEADER_CELL_MAX
+        return header_key(cell)
+
+    monkeypatch.setattr(sources, "header_key", checked_header_key)
+    tracker = HeaderTracker(frozenset({"user"}))
+    assert tracker.accept(header, 1) == (header, True)
+    assert tracker.accept(cells, 2) == (header, False)
+
+
+def test_reordered_header_with_one_word(tmp_path, scan):
+    f = FakeFactory()
+    pw, reference = f.mixed(12), f.mixed(12)
+    write(tmp_path / "list.csv", f"SSID,パスワード\nパスワード,SSID\n{pw},{reference}\n")
+    run = scan("list.csv")
+    (loc,) = locations(run, "table-password")
+    assert (loc["row"], loc["column_index"], loc["column_name"]) == (3, 1, "パスワード")
+    assert len(run.findings["findings"]) == 1
+
+
+def test_reordered_header_after_blank_row_with_one_word(tmp_path, scan):
+    f = FakeFactory()
+    pw, reference = f.mixed(12), f.mixed(12)
+    write(
+        tmp_path / "list.csv",
+        f"SSID,パスワード\n試験用,x\n\nパスワード,SSID\n{pw},{reference}\n",
+    )
+    run = scan("list.csv")
+    locs = locations(run, "table-password")
+    assert [(loc["row"], loc["column_index"], loc["column_name"]) for loc in locs] == [
+        (5, 1, "パスワード")
+    ]
+    assert len(run.findings["findings"]) == 1
+
+
+def test_same_normalized_order_is_not_a_reordered_header():
+    tracker = HeaderTracker(frozenset({"id", "pw"}))
+    first = ["ID", "PW（必須）", "備考", ""]
+    reordered = ["PW", "備考", "ID"]
+    assert tracker.accept(first, 1) == (first, True)
+    assert tracker.accept(["ｉｄ", "ｐｗ", "備考"], 2) == (first, False)
+    assert tracker.accept(reordered, 3) == (reordered, True)
 
 
 def test_row_after_blank_with_one_word_is_not_a_header(tmp_path, scan):
