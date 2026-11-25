@@ -16,7 +16,7 @@
 コマンドとして入れるには、リリースのタグを付けた Git の URL を `uv tool install` に渡す。
 
 ```sh
-uv tool install git+https://github.com/namikawa/secret-miner@v1.0.0
+uv tool install git+https://github.com/namikawa/secret-miner@v1.0.1
 secret-miner --help
 ```
 
@@ -49,7 +49,7 @@ secret-miner --help
 入れる版を選ぶときは、先にリリースのタグを checkout する。
 
 ```sh
-git checkout v1.0.0
+git checkout v1.0.1
 uv tool install .
 ```
 
