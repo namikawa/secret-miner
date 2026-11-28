@@ -1,8 +1,8 @@
 # リリース手順
 
-secret-miner のリリースの手順（保守者向け）。リリースとは、main のコミットに `vX.Y.Z` のタグを打ち、GitHub Releases を作ることを指す。変更の内容は [CHANGELOG.md](../CHANGELOG.md) に記録する。
+secret-miner のリリースの手順（保守者向け）。リリースとは、main のコミットに `vX.Y.Z` のタグを打ち、wheel を添付した GitHub Releases を作ることを指す。変更の内容は [CHANGELOG.md](../CHANGELOG.md) に記録する。
 
-利用者は、リリースのタグを付けた Git の URL を `uv tool install` に渡して入れる。リポジトリを取得し、タグを checkout してから `uv tool install .` でも入れられる（[README の「入れ方」](../README.md#入れ方)）。Releases には配布物を添付しない。
+利用者は、Releases に添付した wheel の URL を `uv tool install` に渡して入れる。リポジトリを取得し、タグを checkout してから `uv tool install .` でも入れられる（[README の「入れ方」](../README.md#入れ方)）。
 
 ## 変更履歴の書き方
 
@@ -24,7 +24,7 @@ secret-miner のリリースの手順（保守者向け）。リリースとは�
    [X.Y.Z]: https://github.com/namikawa/secret-miner/compare/vPREV...vX.Y.Z
    ```
 
-2. `pyproject.toml` の `version` と `src/secret_miner/__init__.py` の `__version__` を `X.Y.Z` にし、`uv lock` で `uv.lock` を揃える。`secret-miner --version`、レポートの見出し、`findings.json` の `version` はこの値を出す。2 か所がずれると試験が落ちる。README の「入れ方」のコマンドにあるタグ（`uv tool install git+https://github.com/namikawa/secret-miner@vPREV` と `git checkout vPREV`）も `vX.Y.Z` にする。
+2. `pyproject.toml` の `version` と `src/secret_miner/__init__.py` の `__version__` を `X.Y.Z` にし、`uv lock` で `uv.lock` を揃える。`secret-miner --version`、レポートの見出し、`findings.json` の `version` はこの値を出す。2 か所がずれると試験が落ちる。README の「入れ方」のコマンドにある版も新しい版にする。wheel の URL の 2 か所（`releases/download/vPREV/secret_miner-PREV-py3-none-any.whl`）と、`git checkout vPREV` が対象。
 
 3. 試験と lint を手元で通す。
 
@@ -44,14 +44,26 @@ secret-miner のリリースの手順（保守者向け）。リリースとは�
    git push origin vX.Y.Z
    ```
 
-6. GitHub Releases を作る。タグを push しただけでは Release は作られない。
+6. タグの中身から wheel を作り、GitHub Releases を作って添付する。タグを push しただけでは Release は作られない。作業ツリーから作ると、追跡していないファイルも wheel に入る。
 
    ```sh
-   gh release create vX.Y.Z --verify-tag --title "vX.Y.Z" --notes-file <リリースノートのファイル>
+   SRC=$(mktemp -d) && git archive vX.Y.Z | tar -x -C "$SRC"
+   uv build --wheel --out-dir dist "$SRC"
+   gh release create vX.Y.Z --verify-tag --title "vX.Y.Z" --notes-file <リリースノートのファイル> dist/secret_miner-X.Y.Z-py3-none-any.whl
    gh release list   # 新しい版が Latest になっていることを確かめる
    ```
 
    リリースノートは CHANGELOG の該当の節を元にし、末尾に CHANGELOG.md への案内を添える。ノートのファイルはコミットしない。
+
+7. 添付した wheel の URL から入れて動くことを確かめる。開発機に入れたコマンドを入れ替えないよう、`uvx` で一時的に入れて動かす。同梱の Excel のブックを使うので、リポジトリのルートで実行する。
+
+   ```sh
+   URL=https://github.com/namikawa/secret-miner/releases/download/vX.Y.Z/secret_miner-X.Y.Z-py3-none-any.whl
+   uvx --from "secret-miner @ $URL" secret-miner --version
+   uvx --from "secret-miner @ $URL" secret-miner scan tests/data/excel-sample.xlsx --out "$(mktemp -d)"; echo $?
+   ```
+
+   1 つ目が `secret-miner X.Y.Z` を出し、2 つ目の終了コード（`echo $?` の出力）が 1（検出あり）ならよい。同梱のデータ（`.py` でないファイル）が wheel から抜けていると、1 つ目は通っても、2 つ目の終了コードは 2 になる。
 
 ## タグの扱い
 

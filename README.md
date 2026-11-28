@@ -13,14 +13,14 @@
 
 [uv](https://docs.astral.sh/uv/) を使う。
 
-コマンドとして入れるには、リリースのタグを付けた Git の URL を `uv tool install` に渡す。
+コマンドとして入れるには、[Releases](https://github.com/namikawa/secret-miner/releases) に添付した wheel の URL を `uv tool install` に渡す。git は要らない。
 
 ```sh
-uv tool install git+https://github.com/namikawa/secret-miner@v1.0.1
+uv tool install "secret-miner @ https://github.com/namikawa/secret-miner/releases/download/v1.0.1/secret_miner-1.0.1-py3-none-any.whl"
 secret-miner --help
 ```
 
-`@` の後ろに入れる版のタグを書く。入れた後に別の版のタグで同じコマンドを実行すると、その版に入れ替わる。各版の変更は [CHANGELOG.md](CHANGELOG.md) にある。
+URL の 2 か所の版（`v1.0.1` と `1.0.1`）を、入れる版に書き換える。wheel は v1.0.1 から添付している。入れた後に別の版の URL で同じコマンドを実行すると、その版に入れ替わる。各版の変更は [CHANGELOG.md](CHANGELOG.md) にある。
 
 リポジトリを取得して使う場合は、次を実行する。
 
@@ -497,7 +497,7 @@ uv run ruff format --check
 
 試験に使う偽の値と Excel のブックは、試験の実行時に作る。実在の形のトークンを、文字列のままリポジトリに置かない。例外として、Excel で偽の値を入れて保存した実物のブックを 1 つ（作成者などの情報を消したもの）、`tests/data/` に置いている。
 
-リリースごとに `vX.Y.Z` のタグと GitHub Releases を作る。手順は [docs/release.md](docs/release.md) にある。
+リリースごとに `vX.Y.Z` のタグと、wheel を添付した GitHub Releases を作る。手順は [docs/release.md](docs/release.md) にある。
 
 ## ライセンス
 
