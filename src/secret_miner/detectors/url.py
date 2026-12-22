@@ -7,6 +7,7 @@ URL の範囲は extract.url_spans で決め、文字列を書き換えずに、
 - クエリの値: `?` か `&` の後ろの `<名前>=<値>`。HTML の `&amp;` は `&` に戻さず、そのまま
   区切りとして読む。値は `&`、`#`、URL の終わりで切り、6.3 の包みを外す手順はかけない。
   パーセントエンコードも戻さない（同じ値のまとめも、元の文字列のままの値で行う）
+- 断片の値: `#` の直後の `<名前>=<値>`（`#access_token=…`）。クエリの値と同じに扱う
 - 名前の一覧（認証情報を示す名前、署名、名前が曖昧なもの、会議の参加用パスコード）は
   data/values.toml の [url] に置く
 
@@ -21,6 +22,7 @@ import tomllib
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib import resources
+from itertools import chain
 
 from ..extract import url_spans
 from ..rules import Rule
@@ -55,8 +57,13 @@ MEETING_RULE = _rule("meeting-passcode", "会議のパスコード", "会議の�
 # 名前が曖昧なクエリの値の長さの下限
 AMBIGUOUS_MIN = 20
 
-# `?` か `&`（`&amp;` を含む）の後ろの `<名前>=<値>`。値は `&` と `#` の手前まで
-_PARAM_RE = re.compile(r"(?:\?|&(?:amp;)?)([A-Za-z0-9_.\-\[\]]{1,64})=([^&#]*)")
+# `<名前>=<値>`。値は `&` と `#` の手前まで
+_NAME_VALUE = r"([A-Za-z0-9_.\-\[\]]{1,64})=([^&#]*)"
+# `?` か `&`（`&amp;` を含む）の後ろ
+_PARAM_RE = re.compile(r"(?:\?|&(?:amp;)?)" + _NAME_VALUE)
+# 断片の `#` の直後。値の中の `?` より後ろ（`#route=/cb?token=…`）を _PARAM_RE でも読むため、
+# 1 つの式にまとめない
+_FRAGMENT_RE = re.compile("#" + _NAME_VALUE)
 _AUTHORITY_END_RE = re.compile(r"[/?#]")
 # UUID の形（8-4-4-4-12 の 16 進数）
 _UUID_RE = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
@@ -178,7 +185,11 @@ def detect(unit: Unit) -> list[Hit]:
         authority_end = found.start() if found else end
         _userinfo_password(unit, body, authority_end, hits)
         meeting = _is_meeting_host(_host(norm, body, authority_end), words.meeting_hosts)
-        for match in _PARAM_RE.finditer(norm, authority_end, end):
+        params = chain(
+            _PARAM_RE.finditer(norm, authority_end, end),
+            _FRAGMENT_RE.finditer(norm, authority_end, end),
+        )
+        for match in params:
             vs, ve = match.span(2)
             if vs == ve:
                 continue

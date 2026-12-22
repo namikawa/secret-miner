@@ -87,6 +87,12 @@ POSITIVES = [
     ("https://example.com/?password={v}", WEAK, "medium", CREDENTIAL),
     ("https://example.com/?password={v}", "admin", "low", CREDENTIAL),
     ("URLはhttps://example.com/?access_token={v}です", STRONG, "high", CREDENTIAL),
+    # 断片の `#` の直後の名前（クエリと同じ規則）
+    ("https://example.com/cb#access_token={v}&token_type=bearer", STRONG, "high", CREDENTIAL),
+    ("https://example.com#access_token={v}", STRONG, "high", CREDENTIAL),
+    ("https://example.com/#/cb#access_token={v}", STRONG, "high", CREDENTIAL),
+    ("https://example.com/cb?state=1#password={v}", WEAK, "medium", CREDENTIAL),
+    ("https://example.com/cb#code={v}&state=1", AMBIGUOUS, "low", AMBIG),
     # 署名付き URL の署名（Microsoft Teams の Workflows の URL の `sig=` を含む）
     (
         "https://bucket.s3.amazonaws.com/a.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256"
@@ -166,6 +172,22 @@ def test_two_values_in_one_url():
     assert found == [(STRONG, [PASSWORD]), (other, [CREDENTIAL]), (HEX64, [SIGNATURE])]
 
 
+def test_fragment_first_and_following_names():
+    """断片の先頭の値と、`&` の後ろの値を両方拾う。"""
+    other = F.mixed(14)
+    text = f"https://example.com/cb#access_token={STRONG}&state=1&refresh_token={other}"
+    found = [(h.value, h.rule_ids) for h in hits(text_unit(text))]
+    assert found == [(STRONG, [CREDENTIAL]), (other, [CREDENTIAL])]
+
+
+@pytest.mark.parametrize("fragment", ["route=/cb?token={v}", "/cb?token={v}"])
+def test_query_inside_fragment(fragment):
+    """断片の中の `?` より後ろの値も拾う。先頭の `<名前>=` が、後ろの値を隠さない。"""
+    text = "https://example.com/#" + fragment.format(v=STRONG)
+    (hit,) = hits(text_unit(text))
+    assert (hit.value, hit.confidence, hit.rule_ids) == (STRONG, "high", [CREDENTIAL])
+
+
 def test_meeting_passcode_only_on_meeting_hosts():
     """会議のホストでない URL の `pwd=` は、名前が認証情報を示すクエリとして拾う。"""
     (hit,) = hits(text_unit(f"https://example.com/j/1?pwd={ZOOM}"))
@@ -199,6 +221,12 @@ NEGATIVES = [
     "https://example.com/?token=Ab3",
     "https://example.com/?pwd=",
     "https://example.com/?pwd=&token=",
+    f"https://example.com/docs#section={F.mixed(24)}",
+    f"https://example.com/app#code={UUID}",
+    "https://example.com/docs#access_token",
+    "https://example.com/cb#access_token=&state=1",
+    "https://example.com/cb#access_token={token}",
+    "https://example.com/cb#token=Ab3",
     "https://example.com:8443/path?x=1",
     "https://alice@example.com/",
     "https://alice:@example.com/",
@@ -275,6 +303,19 @@ def test_known_rule_and_url_password_same_position():
         token.value,
         "github-token",
         ["github-token", PASSWORD],
+    )
+
+
+@pytest.mark.parametrize("lead", ["?", "#"])
+def test_known_rule_and_url_name_same_position(lead):
+    """単独では「中」の JWT も、クエリか断片の `access_token` の値なら「高」にする。"""
+    token = F.jwt()
+    (hit,) = hits(text_unit(f"https://example.com/cb{lead}access_token={token.value}"))
+    assert (hit.value, hit.confidence, hit.rule.id, hit.rule_ids) == (
+        token.value,
+        "high",
+        "jwt",
+        ["jwt", CREDENTIAL],
     )
 
 
