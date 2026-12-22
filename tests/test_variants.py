@@ -547,12 +547,21 @@ def test_phrase_length_out_of_bounds(tmp_path, label_word, length, boundary, whe
 # 文末や包みを追加すると条件が変わるので、指定の 6 変形だけを使う。
 def test_structure_variants(tmp_path):
     from test_label import ESCAPED_POSITIVES, IMMEDIATE_POSITIVES
+    from test_pair import POSITIVES as PAIR_POSITIVES
     from test_structure import POSITIVES as STRUCTURE_POSITIVES
 
+    pairs = [
+        (template.format(v="{v}"), value, conf, rule)
+        for template, value, conf, rule in PAIR_POSITIVES
+    ]
+    pair_cases = _line_cases(pairs, url=False)
+    assert [case.line for case in pair_cases] == [
+        template.format(v=value) for template, value, _, _ in PAIR_POSITIVES
+    ]
     positives = STRUCTURE_POSITIVES + IMMEDIATE_POSITIVES + ESCAPED_POSITIVES
     variants = [ORIGINAL, FULLWIDTH, NBSP_NAME, CRLF, CP932, IN_CSV, IN_XLSX]
     results: Results = {}
-    for case in _line_cases(positives, url=False):
+    for case in _line_cases(positives, url=False) + pair_cases:
         row = results.setdefault(case.form, {})
         for variant in variants:
             # NBSP は既存の空白を置き換える。空白の無い形は、構造を保って行頭に置く。

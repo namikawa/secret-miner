@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from . import __version__
-from .detectors import Hit, known, label, structure, table, url
+from .detectors import Hit, known, label, pair, structure, table, url
 from .filters import MEETING_IGNORE, MEETING_REPORT, Policy, apply_policy, merge_hits
 from .mask import Masker
 from .report import (
@@ -57,6 +57,7 @@ from .sources import (
     read_units,
 )
 from .stats import LabelStats
+from .values import Reason
 
 DEFAULT_OUT = "secret-miner-reports"
 DEFAULT_FAIL_ON = "medium"
@@ -366,7 +367,7 @@ def detect_unit(
     mask_only_hits: list[Hit] | None = None,
     review_results: list[label.LabelResult] | None = None,
 ) -> list[Hit]:
-    """既知形式、ラベルと値、URL、Markdown の表、構造と近接の検出器をかける。
+    """既知形式、ラベルと値、URL、Markdown の表、近接、次の行、名前と値の組を調べる。
 
     Markdown の表の見出しの行で、ラベルの語を値にしたラベルの検出（`| PW | Password |`）は捨てる。
     表示するパス（kind が path）には、表と構造・近接の検出器をかけない。
@@ -385,14 +386,39 @@ def detect_unit(
     header_drops: set[int] = set()
     kept = table.drop_header_words(label_hits, tables, labels, header_drops)
     flags = table.table_label_results(unit, results, header_drops, tables, labels)
-    structure_hits = structure.detect(unit, labels, results, table_labels=flags)
-    structure_hits = structure.drop_containing(
-        structure_hits, found + kept + tables.hits, results, mask_only_hits=mask_only_hits
+    others = found + kept + tables.hits
+    pairs = pair.detect(unit, labels)
+    pair_candidates = [p.hit for p in pairs if p.hit is not None]
+    pair_hits = structure.drop_containing(
+        pair_candidates, others, [], mask_only_hits=mask_only_hits
     )
+    kept = structure.drop_containing(kept, pair_candidates, [], mask_only_hits=mask_only_hits)
+    # 値を除外した組でも、名前の末尾のラベルから次の行の値は探さない。
+    names = {p.name[1]: p for p in pairs}
+    paired_labels = {
+        i
+        for i, result in enumerate(results)
+        if result.reason is Reason.NO_VALUE
+        and (item := names.get(result.end)) is not None
+        and item.name[0] <= result.start
+    }
+    structure_hits = structure.detect(
+        unit, labels, results, table_labels=flags, paired_labels=frozenset(paired_labels)
+    )
+    structure_hits = structure.drop_containing(
+        structure_hits, others + pair_candidates, results, mask_only_hits=mask_only_hits
+    )
+    # もともと値が無かったラベルに、表示に残る組の値を反映する。
+    retained = {id(hit) for hit in pair_hits}
+    for i in paired_labels:
+        result = results[i]
+        hit = names[result.end].hit
+        if id(hit) in retained:
+            result.hit, result.reason = hit, None
     if stats is not None:
         # 表のラベルの欄（値は表の検出器が見る）は、集計で「値が無かった」と数えない
         stats.add(unit, results, flags)
-    return found + kept + tables.hits + structure_hits
+    return found + kept + tables.hits + pair_hits + structure_hits
 
 
 def _settle(found: list[Hit], policy: Policy, allowed_path: bool) -> list[Hit]:
