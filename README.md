@@ -16,11 +16,11 @@
 コマンドとして入れるには、[Releases](https://github.com/namikawa/secret-miner/releases) に添付した wheel の URL を `uv tool install` に渡す。git は要らない。
 
 ```sh
-uv tool install "secret-miner @ https://github.com/namikawa/secret-miner/releases/download/v1.0.1/secret_miner-1.0.1-py3-none-any.whl"
+uv tool install "secret-miner @ https://github.com/namikawa/secret-miner/releases/download/v1.1.0/secret_miner-1.1.0-py3-none-any.whl"
 secret-miner --help
 ```
 
-URL の 2 か所の版（`v1.0.1` と `1.0.1`）を、入れる版に書き換える。wheel は v1.0.1 から添付している。入れた後に別の版の URL で同じコマンドを実行すると、その版に入れ替わる。各版の変更は [CHANGELOG.md](CHANGELOG.md) にある。
+URL の 2 か所の版（`v1.1.0` と `1.1.0`）を、入れる版に書き換える。wheel は v1.0.1 から添付している。入れた後に別の版の URL で同じコマンドを実行すると、その版に入れ替わる。各版の変更は [CHANGELOG.md](CHANGELOG.md) にある。
 
 リポジトリを取得して使う場合は、次を実行する。
 
@@ -49,7 +49,7 @@ secret-miner --help
 入れる版を選ぶときは、先にリリースのタグを checkout する。
 
 ```sh
-git checkout v1.0.1
+git checkout v1.1.0
 uv tool install .
 ```
 

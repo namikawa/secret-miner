@@ -1,11 +1,11 @@
 # 変更履歴
 
-## [未リリース]
+## [1.1.0] - 2026-12-23
 
 ### 追加
 
 - URL の断片の先頭に書かれた値（`#access_token=<値>`）を、クエリの値と同じ規則で拾う。そこに書かれた JWT は、確度が「中」から「高」に上がる
-- `{"name":"DB_PASSWORD","value":"<値>"}` のような名前と値の組から、認証情報の名前に対応する値を拾う
+- `{"name":"DB_PASSWORD","value":"<値>"}` のように、名前と値を別の項目に書いた組から値を拾う。対象は JSON・Python の辞書・JavaScript・Terraform・YAML の書き方
 
 ### 変更
 
@@ -34,5 +34,6 @@
 - 設定ファイル `secret-miner.toml`（検査の範囲と上限、出力、許可リスト、会議のパスコードの扱い、規則ファイル）
 - 終了コード（0・1・2）と `--fail-on`
 
+[1.1.0]: https://github.com/namikawa/secret-miner/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/namikawa/secret-miner/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/namikawa/secret-miner/releases/tag/v1.0.0
