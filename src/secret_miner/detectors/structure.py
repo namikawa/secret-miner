@@ -1,4 +1,4 @@
-"""行の構造と近接（6.6）。ID と値の組、ラベルに続く次の行の値を拾う。
+"""構造と近接（6.6）のうち、近接の語に続く ID と値、ラベルに続く次の行の値を拾う。
 
 各行の候補と、許されない文字の位置を一度だけ整理する。語ごとに行の残りを走査し直さず、
 位置の二分探索で候補を選ぶ。次の行の切り出しも行ごとに一度だけ行う。
@@ -254,10 +254,11 @@ def detect(
     results: list[label.LabelResult],
     *,
     table_labels: frozenset[int] = frozenset(),
+    paired_labels: frozenset[int] = frozenset(),
 ) -> list[Hit]:
     """近接と次の行の候補。次の行で採った結果はラベルの結果にも反映する（12.1）。
 
-    table_labels の箇所は表の検出器が扱うので、次の行の値を探すラベルからは外す。
+    表のラベルと、組として読めた名前のラベルからは、次の行の値を探さない。
     """
     if unit.kind == "path":
         return []
@@ -269,7 +270,9 @@ def detect(
     nextline_results = [
         result
         for index, result in enumerate(results)
-        if index not in table_labels and result.reason is Reason.NO_VALUE
+        if result.reason is Reason.NO_VALUE
+        and index not in table_labels
+        and index not in paired_labels
     ]
     # 語も次の行の候補も無い単位では、行の一覧とその位置を持たない。
     if not proximity_spans and not nextline_results:

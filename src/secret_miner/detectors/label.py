@@ -139,6 +139,11 @@ def canonical(text: str) -> str:
     return key.replace("_", "").replace("-", "").replace("ー", "")
 
 
+def heading_text(text: str) -> str:
+    """見出しや組の名前から末尾の注記と前後の飾りを外す。"""
+    return to_halfwidth(strip_header_note(text)).strip(_CELL_DECORATIONS)
+
+
 def _atoms(word: str, halfwidth: bool) -> tuple[str, ...]:
     """語を、正規表現の部品の並びにする。halfwidth なら、カタカナを半角カナにする。"""
     kana = _halfwidth_kana()
@@ -233,7 +238,10 @@ class Matcher:
         """
         if len(cell) > CELL_LABEL_MAX:
             return None
-        norm = to_halfwidth(strip_header_note(cell)).strip(_CELL_DECORATIONS)
+        return self.heading_label(heading_text(cell), whole=whole)
+
+    def heading_label(self, norm: str, *, whole: bool) -> LabelInfo | None:
+        """整えた見出しの末尾をラベルの語と照らす。"""
         n = len(norm)
         for start in range(1 if whole else n):
             match = self.pattern.fullmatch(norm, start)

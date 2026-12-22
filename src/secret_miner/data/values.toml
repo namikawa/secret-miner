@@ -37,7 +37,7 @@ words = [
     "boolean", "object", "char", "varchar", "text",
 ]
 # ひな形の先頭の語。値がこれで始まれば捨てる（`your-api-key`、`YOUR_ACCESS_TOKEN` など）
-prefixes = ["your"]
+prefixes = ["your", "@microsoft.keyvault("]
 # コードの式の先頭の名前。`<名前>.<名前>` の形の値の先頭がこれなら捨てる
 # （`process.env.X`、`config.password` など）
 code_roots = [

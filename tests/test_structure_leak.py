@@ -8,6 +8,8 @@ from fakes import FakeFactory
 from test_leak import assert_no_fragments, format_fragments, json_strings
 from xlsx_builder import Sheet, rows, write_book
 
+PAIR = '{{"name":"DB_PASSWORD","value":"{v}"}}'
+
 
 @pytest.mark.usefixtures("unmasked_reports")
 def test_no_structure_fragments_in_any_output(tmp_path, scan):
@@ -24,6 +26,8 @@ def test_no_structure_fragments_in_any_output(tmp_path, scan):
         '\\"api_key\\": \\"{v}\\"',
         ("\\" * 3 + '"password' + "\\" * 3 + '":' + "\\" * 3 + '"{v}' + "\\" * 3 + '"'),
     ]
+    values.append(f.mixed(14))
+    templates.append(PAIR)
     snippets = [t.format(v=v) for t, v in zip(templates, values, strict=True)]
     (tmp_path / "notes.md").write_text("\n説明\n".join(snippets), encoding="utf-8")
     with (tmp_path / "cells.csv").open("w", encoding="utf-8", newline="") as fh:
@@ -43,6 +47,7 @@ def test_no_structure_fragments_in_any_output(tmp_path, scan):
         "nextline-secret",
         "label-password",
         "label-secret",
+        "pair-password",
     }
     outputs = {
         p.name: p.read_text(encoding="utf-8")
@@ -56,8 +61,17 @@ def test_no_structure_fragments_in_any_output(tmp_path, scan):
 
 @pytest.mark.usefixtures("unmasked_reports")
 @pytest.mark.parametrize("where", ["text", "csv", "xlsx", "broken_csv"])
-@pytest.mark.parametrize("template", ["認証 alice {v}", "パスワード\n{v}"])
-def test_dropped_structure_value_is_still_masked(tmp_path, scan, where, template):
+@pytest.mark.parametrize(
+    "template,rule_id,reset_kinds",
+    [
+        ("認証 alice {v}", "proximity-password", {"csv", "text"}),
+        ("パスワード\n{v}", "nextline-password", {"csv", "text"}),
+        (PAIR, "pair-password", {"csv"}),
+    ],
+)
+def test_dropped_structure_value_is_still_masked(
+    tmp_path, scan, where, template, rule_id, reset_kinds
+):
     from secret_miner import cli
     from secret_miner.filters import Policy
     from secret_miner.rules import load_known_rules, load_labels
@@ -92,12 +106,11 @@ def test_dropped_structure_value_is_still_masked(tmp_path, scan, where, template
         Policy(),
     )
     assert [(h.value, h.rule_ids) for h in hits] == [(fake.value, [fake.rule_id])]
-    rule_id = "proximity-password" if template.startswith("認証") else "nextline-password"
     mask_only = [h for h in raw if h.rule.id == rule_id]
     assert mask_only and all(h.value == value for h in mask_only)
     if where == "broken_csv":
-        # RESET で表示用の検出を捨てても、読み直す前後の伏せる値は両方残る。
-        assert {h.unit.kind for h in mask_only} == {"csv", "text"}
+        # テキストとして読み直すと、組のキーの引用符が二重のまま残る。
+        assert {h.unit.kind for h in mask_only} == reset_kinds
 
     run = scan(path.name)
     assert run.code == (2 if where == "broken_csv" else 1)

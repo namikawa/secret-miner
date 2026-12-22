@@ -200,7 +200,7 @@ def is_template(value: str) -> bool:
         return True
     if head == "$" and len(value) > 1 and (value[1] in "{(_" or _ascii_alpha(value[1])):
         return True
-    if _PERCENT_VAR_RE.fullmatch(value):
+    if "${" in value or "{{" in value or _PERCENT_VAR_RE.fullmatch(value):
         return True
     if lower in words.template_words:
         return True

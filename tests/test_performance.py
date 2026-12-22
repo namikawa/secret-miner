@@ -20,7 +20,7 @@ import pytest
 from fakes import FakeFactory
 
 from secret_miner import cli
-from secret_miner.detectors import known, label, table, url
+from secret_miner.detectors import known, label, pair, table, url
 from secret_miner.filters import merge_hits
 from secret_miner.mask import Masker
 from secret_miner.rules import load_known_rules, load_labels
@@ -467,4 +467,80 @@ def test_review_including_selection_scales_linearly(piece):
 
     small = measure(big[:100_000], 3)
     large = measure(big, 2)
+    assert large <= small * RATIO_LIMIT, (small, large)
+
+
+@pytest.mark.parametrize(
+    "template,tail,has_pairs",
+    [
+        ('{{"name":"DB_PASSWORD","value":"{v}"}},', "", True),
+        ('{{"name":"DB_PASSWORD","valueFrom":"{v}"}},', "", False),
+        (
+            '{{[[{{[[{{"name":"DB_PASSWORD","valueFrom":"{v}\\',
+            ' {"name":"DB_PASSWORD","value":"',
+            False,
+        ),
+        ("- name: DB_PASSWORD\n  value: {v}\n", "", True),
+        (
+            '+    # {{\n+    #   "name": "DB_PASSWORD",\n+    #   "value": "{v}"\n+    # }}\n',
+            "",
+            True,
+        ),
+    ],
+    ids=["dense", "names-only", "unclosed", "yaml", "line-marks"],
+)
+def test_name_value_pairs_scale_linearly(template, tail, has_pairs):
+    f = FakeFactory(497)
+    pieces = []
+    size = 0
+    while size < 1_000_000:
+        value = f.mixed(12) + str(len(pieces))
+        piece = template.format(v=value)
+        pieces.append(piece)
+        size += len(piece)
+    text = "".join(pieces)
+
+    def measure(length, repeats):
+        unit = Unit(text[: length - len(tail)] + tail, "settings.txt", "text")
+        best = float("inf")
+        for _ in range(repeats):
+            started = time.perf_counter()
+            found = cli.detect_unit(unit, RULES, LABELS)
+            best = min(best, time.perf_counter() - started)
+            pairs = [h.value for h in found if h.rule.id == "pair-password"]
+            assert (len(pairs) > length // 100) if has_pairs else not pairs
+            assert len(set(pairs)) == len(pairs)
+        return best
+
+    small = measure(100_000, 3)
+    large = measure(1_000_000, 2)
+    assert large <= small * RATIO_LIMIT, (small, large)
+
+
+def test_unclosed_pair_value_quotes_scale_linearly():
+    """同じ閉じが無い値が並んでも、値ごとに行末まで探さない。"""
+
+    def build(length):
+        f = FakeFactory(498)
+        pieces = []
+        # 値の後ろには、バックスラッシュの無い引用符だけを並べる。
+        for count in range(1, length // 5000 + 1):
+            opening = "\\" * count + '"'
+            pieces.append(f'{{"name":"DB_PASSWORD","value":{opening}{f.mixed(12)}}},')
+        prefix = "".join(pieces)
+        rest = length - len(prefix)
+        quoted = f'"{f.mixed(24)}" '
+        return prefix + (quoted * (rest // len(quoted) + 1))[:rest]
+
+    def measure(length, repeats):
+        unit = Unit(build(length), "settings.txt", "text")
+        best = float("inf")
+        for _ in range(repeats):
+            started = time.perf_counter()
+            assert pair.detect(unit, LABELS) == []
+            best = min(best, time.perf_counter() - started)
+        return best
+
+    small = measure(100_000, 3)
+    large = measure(1_000_000, 2)
     assert large <= small * RATIO_LIMIT, (small, large)
