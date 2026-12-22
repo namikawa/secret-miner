@@ -49,6 +49,7 @@ def build_dataset(root, f: FakeFactory) -> tuple[list[tuple[str, int]], list[str
         f"API: https://api.example.com/v1?token={value()}&x=1 隣の値 {hidden()}",
         f'<a href="https://example.com/login?user=alice&amp;pwd={amp}">ログイン</a>',
         f"[リンク](https://example.com/?pwd={value()}) と {hidden()}",
+        f"戻り先: https://example.com/cb#access_token={value()}&state=1 隣の値 {hidden()}",
         f"共有: https://bucket.s3.amazonaws.com/a.pdf?X-Amz-Signature={signature}",
         f"https://example.com/app?session={value(24)}",
         f"定例: https://us02web.zoom.us/j/81234567890?pwd={meeting} PW: {value()}",
