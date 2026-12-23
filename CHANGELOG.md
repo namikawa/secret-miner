@@ -6,6 +6,10 @@
 
 - CloudFormation のパラメータの組（`{"ParameterKey":"DBPassword","ParameterValue":"<値>"}`）と出力の組（`OutputKey` と `OutputValue`）から値を拾う。JSON や YAML などの書き方のほか、AWS CLI の引数の `ParameterKey=DBPassword,ParameterValue=<値>` も対象
 
+### 変更
+
+- `db.root_password` や `res.data.accessToken` のように、末尾の名前がパスワードやトークンを表すコードの式と、`var`・`local`・`module`・`data`・`each` で始まる Terraform の参照を、値とみなさずに除外する
+
 ## [1.1.0] - 2026-12-23
 
 ### 追加

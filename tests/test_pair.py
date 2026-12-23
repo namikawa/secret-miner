@@ -323,6 +323,7 @@ def test_line_head_search_limit(column):
         'ParameterKey="DB Password",ParameterValue={v}',
         "ParameterKey=DBPassword,ParameterValue=<password>",
         "ParameterKey=DBPassword,ParameterValue=$DB_PASSWORD",
+        '[{{ParameterKey="DBPassword",ParameterValue=var.db_password}}]',
         "ParameterKey=DBPassword,ParameterValue=$(cat {v})",
         "ParameterKey=DBPassword,ParameterValue=`cat {v}`",
         "ParameterKey=DBPassword,ParameterValue={{{{resolve:ssm:{v}}}}}",

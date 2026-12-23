@@ -351,7 +351,7 @@ URL の検出器が拾うもの:
 | 捨てる値 | 例 |
 |---|---|
 | 伏せ字・空欄 | `****`、`xxxx`、`●●●`、`-`、`N/A` |
-| ひな形・変数の参照・コードの式 | `<password>`、`{token}`、`{{ secrets.X }}`、`${PASSWORD}`、`%PASSWORD%`、`$API_KEY`、`your-api-key`、`os.environ[...]`、`process.env.X`、`config.password`、`getToken()`、`os.getenv(TOKEN_NAME)`、`props.getProperty("X")`、`string`、`null`（コードの式は、末尾に文の終わりの `;` があっても同じに扱う）。途中に `${` か `{{` を含む値（`prod-${var.stage}` など）と、`@Microsoft.KeyVault(` で始まる値（秘密の保管先への参照）も除く |
+| ひな形・変数の参照・コードの式 | `<password>`、`{token}`、`{{ secrets.X }}`、`${PASSWORD}`、`%PASSWORD%`、`$API_KEY`、`your-api-key`、`os.environ[...]`、`process.env.X`、`config.password`、`var.db_password`、`getToken()`、`os.getenv(TOKEN_NAME)`、`props.getProperty("X")`、`string`、`null`（コードの式は、末尾に文の終わりの `;` があっても同じに扱う）。途中に `${` か `{{` を含む値（`prod-${var.stage}` など）と、`@Microsoft.KeyVault(` で始まる値（秘密の保管先への参照）も除く |
 | 説明に使う英単語 | `required`、`optional`、`none`、`hidden`、`same` など |
 | 値でない形 | メールアドレス、ファイルのパス、区切り記号のある日付・時刻、バージョン番号 |
 | 表の欄のラベルの語・ID の語 | 見出しの行の `PW`、`Password`、2 列で縦に並べた一覧の項目名（6.5） |
@@ -360,6 +360,13 @@ URL の検出器が拾うもの:
 | 設定の許可リスト | 組織の ID の形式（`^PRJ-[0-9]+$` など）、除外するパス |
 
 既知形式のうち、値の形が決まっていない規則（`Authorization` ヘッダとコマンドの引数。6.1）の値にも、この表の「伏せ字・空欄」と「ひな形・変数の参照」と、長さの下限（4 文字未満）をかける（`Bearer YOUR_ACCESS_TOKEN` や `curl -u user:<password>` のようなひな形と、`mysql -p;` の `;` のような値でない短い文字を拾わないため）。
+
+`<名前>.<名前>` の形の値（コードの式と、Terraform などの変数の参照）は、次のどちらかのときに捨てる。
+
+- 先頭の名前が、`process`・`config`・`var`・`data` などの決まった語（`process.env.X`、`data.aws_ssm_parameter.db.value`）
+- 末尾の名前か、その最後の語が、`password`・`secret`・`token`・`key` などの語（`var.db_password`、`res.data.accessToken`）。名前は、`_` の所と、大文字で始まる語の手前で分け（`accessToken` は `access` と `Token`、`DBPassword` は `DB` と `Password`）、`DBPASSWORD` のような大文字だけの並びは分けない。語と照らすときは、大文字と小文字を区別しない
+
+先頭の語だけで見分けないのは、コードで使う名前に切りが無く、語を増やすほど `user.<値>` のような本物の値を隠すため。どちらにも当たらない式（`user.passwordHash`、`event.target.value` など）は、値とみなす。
 
 6.3 の切り出しでは日本語の値を捨てる。例外として、「合言葉」「パスフレーズ」「秘密の質問の答え」のラベルに区切り記号（`は` を除く）で続く日本語は、別の手順で切り出す。区切りの後ろから、行末・句点・閉じ括弧までを値とし、2〜20 文字で、言及を示す語（別途、後ほど、送り、連絡、お知らせ、変更、なし、不要、同上、忘れ、口頭、未定）を含まないときだけ「低」で残す。この値には、長さの下限（4 文字）をかけない。
 

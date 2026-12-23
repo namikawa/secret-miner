@@ -156,7 +156,9 @@ def is_strong(value: str) -> bool:
     return len(value) >= STRONG_LENGTH and char_class_count(value) >= STRONG_CLASSES
 
 
-# 式の末尾の名前で、値でなく式とみなす語（`config.password`、`settings.api_key`）
+# 式の名前を語に分ける境目（`db_password`、`accessToken`、`DBPassword`）
+_WORD_BREAK_RE = re.compile(r"_|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+# 式の末尾の名前か、その最後の語で、値でなく式とみなすもの（`config.password`、`res.accessToken`）
 _CODE_LABEL_TAILS = frozenset(
     {
         "password",
@@ -215,9 +217,8 @@ def is_template(value: str) -> bool:
     if dotted:
         if dotted.group(1).lower() in words.code_roots:
             return True
-        # 末尾の名前がラベルの語（`config.password`、`db.token`）
-        last = expression.lower().rsplit(".", 1)[1]
-        if last in _CODE_LABEL_TAILS:
+        name = expression.rsplit(".", 1)[1]
+        if {name.lower(), _WORD_BREAK_RE.split(name)[-1].lower()} & _CODE_LABEL_TAILS:
             return True
     return False
 
