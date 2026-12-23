@@ -39,11 +39,12 @@ words = [
 # ひな形の先頭の語。値がこれで始まれば捨てる（`your-api-key`、`YOUR_ACCESS_TOKEN` など）
 prefixes = ["your", "@microsoft.keyvault("]
 # コードの式の先頭の名前。`<名前>.<名前>` の形の値の先頭がこれなら捨てる
-# （`process.env.X`、`config.password` など）
+# （`process.env.X`、Terraform の `data.aws_ssm_parameter.db.value` など）
 code_roots = [
     "os", "process", "env", "config", "conf", "cfg", "settings", "self", "this", "secrets",
     "params", "request", "req", "options", "opts", "app", "ctx", "context", "vars", "props",
     "window", "system", "credentials", "args", "import",
+    "var", "local", "module", "data", "each",
 ]
 
 [descriptive]
