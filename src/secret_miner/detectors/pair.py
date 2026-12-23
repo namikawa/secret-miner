@@ -1,4 +1,4 @@
-"""名前と値の組（6.6）。波括弧内の項目と、YAML の隣り合う 2 行から値を拾う。"""
+"""名前と値の組（6.6）。波括弧内の項目、YAML の隣り合う 2 行、AWS CLI の引数から値を拾う。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import chain
 
-from ..extract import url_spans
+from ..extract import strip_tail, url_spans
 from ..rules import Labels
 from ..sources import Unit
 from ..values import MAX_VALUE, confidence, discard_reason
@@ -21,7 +21,8 @@ SECRET_RULE = replace(PROXIMITY_RULE, id="pair-secret", name="シークレット
 
 _MAX_NAME = 200
 _MAX_GAP = 200
-_NAME_KEY = r"(?:[Nn]ame|[Kk]ey)"
+_NAME_KEY = r"(?:[Nn]ame|[Kk]ey|[Pp]arameterKey|[Oo]utputKey)"
+_VALUE_KEY_BODY = r"(?:[Vv]alue|[Pp]arameterValue|[Oo]utputValue)"
 _SPACE = r"[ \t\u00a0]"
 _LINE_BREAK = r"\r\n|[\r\n\u2028\u2029]"
 _PADDING = rf"(?:{_SPACE}|[+\->])*+"
@@ -58,10 +59,12 @@ _NAME_ITEM = re.compile(
     rf"(?=(?P<item>(?:(?P<key>{_MARK}){_NAME_KEY}(?P=key)|[{{,]{_WS}(?P<bare>{_NAME_KEY}))"
     rf"(?P<separator>{_WS}[:=]{_WS})(?P<open>{_MARK})(?P<name>{_NAME_BODY})(?P=open)))"
 )
-_VALUE_KEY = re.compile(rf"(?:(?P<key>{_MARK})[Vv]alue(?P=key)|(?<![\w.$\-])[Vv]alue)")
+_VALUE_KEY = re.compile(
+    rf"(?:(?P<key>{_MARK}){_VALUE_KEY_BODY}(?P=key)|(?<![\w.$\-]){_VALUE_KEY_BODY})"
+)
 # 値のキーが上限の位置から始まる場合も見られるよう、候補の先頭 1 文字を探す。
 _TOKEN = re.compile(
-    r"""(?P<quote>(?<!\\)[\\"'`])|(?P<comment>#|/(?=/))|[Vv{}()\[\]]"""
+    r"""(?P<quote>(?<!\\)[\\"'`])|(?P<comment>#|/(?=/))|[VvPpOo{}()\[\]]"""
     rf"|(?P<line>{_LINE_BREAK})"
 )
 _BRACKETS = {"}": "{", "]": "[", ")": "("}
@@ -71,10 +74,19 @@ _NAME = re.compile(_NAME_BODY)
 _ASCII_VALUE = re.compile(r"[!-~]+")
 _SCHEME = re.compile(rf"(?:Bearer|Basic){_SPACE}+", re.IGNORECASE | re.ASCII)
 _YAML_NAME = re.compile(rf"(?P<head>{_LINE_HEAD}){_NAME_KEY}{_SPACE}*:{_SPACE}*")
-_YAML_VALUE = re.compile(rf"(?P<head>{_LINE_HEAD})[Vv]alue{_SPACE}*:{_SPACE}*")
+_YAML_VALUE = re.compile(rf"(?P<head>{_LINE_HEAD}){_VALUE_KEY_BODY}{_SPACE}*:{_SPACE}*")
 _YAML_COMMENT = re.compile(rf"(?<={_SPACE})#")
 _YAML_TAIL = re.compile(rf"{_SPACE}*(?:(?<={_SPACE})#[^\r\n\u2028\u2029]*)?\Z")
 _YAML_SPECIAL = "\"'`*&!|>%@[{"
+_CLI_NAME = re.compile(
+    rf"[Pp]arameterKey=(?P<open>(?:{_MARK})?)(?P<name>[^\s,=\"'\\]{{1,{_MAX_NAME}}})(?P=open)"
+    r",[Pp]arameterValue="
+)
+# 記号の前の `\` は値の一部とし、英数字・引用符・バッククォートの前の `\` では切る。
+# HTML のタグの手前でも切る。値の先頭の `<` は、ひな形（`<password>`）を除外できるように残す。
+_CLI_VALUE = re.compile(
+    r"(?:(?:\\+(?![0-9A-Za-z\\\"'`])|(?![\\,\"'`]|(?<![Pp]arameterValue=)<[/!A-Za-z]))[!-~])++"
+)
 
 _Span = tuple[int, int]
 
@@ -220,6 +232,19 @@ def _yaml_value(
             yield name, span, quoted
 
 
+def _cli_items(unit: Unit) -> Iterator[tuple[_Span, _Span, bool]]:
+    """AWS CLI の引数の省略記法（`ParameterKey=<名前>,ParameterValue=<値>`）を読む。"""
+    norm = unit.norm
+    for name in _CLI_NAME.finditer(norm):
+        at = name.end()
+        if (mark := _QUOTE.match(norm, at)) is not None:
+            close, after = _close(norm, mark, len(norm))
+            if close < after:
+                yield name.span("name"), (mark.end(), close), True
+        elif (value := _CLI_VALUE.match(norm, at)) is not None:
+            yield name.span("name"), (at, strip_tail(norm, unit.text, at, value.end())), False
+
+
 def detect(unit: Unit, labels: Labels) -> list[Pair]:
     """組を探し、名前がラベルの語で終わるものを返す。"""
     norm = unit.norm
@@ -229,8 +254,8 @@ def detect(unit: Unit, labels: Labels) -> list[Pair]:
     urls = url_spans(norm) if "://" in norm else []
     url_starts = [start for start, _ in urls]
     pairs = []
-    items = _braced_items(norm)
-    for (name_start, name_end), span, quoted in chain(items, _yaml_items(norm)):
+    items = chain(_braced_items(norm), _yaml_items(norm), _cli_items(unit))
+    for (name_start, name_end), span, quoted in items:
         name = label.heading_text(norm[name_start:name_end])
         info = matcher.heading_label(name, whole=any(c.isspace() for c in name))
         if info is None:

@@ -9,6 +9,7 @@ from test_leak import assert_no_fragments, format_fragments, json_strings
 from xlsx_builder import Sheet, rows, write_book
 
 PAIR = '{{"name":"DB_PASSWORD","value":"{v}"}}'
+CLI = "--parameters ParameterKey=DBPassword,ParameterValue={v}"
 
 
 @pytest.mark.usefixtures("unmasked_reports")
@@ -26,8 +27,9 @@ def test_no_structure_fragments_in_any_output(tmp_path, scan):
         '\\"api_key\\": \\"{v}\\"',
         ("\\" * 3 + '"password' + "\\" * 3 + '":' + "\\" * 3 + '"{v}' + "\\" * 3 + '"'),
     ]
-    values.append(f.mixed(14))
-    templates.append(PAIR)
+    for template in (PAIR, CLI):
+        values.append(f.mixed(14))
+        templates.append(template)
     snippets = [t.format(v=v) for t, v in zip(templates, values, strict=True)]
     (tmp_path / "notes.md").write_text("\n説明\n".join(snippets), encoding="utf-8")
     with (tmp_path / "cells.csv").open("w", encoding="utf-8", newline="") as fh:

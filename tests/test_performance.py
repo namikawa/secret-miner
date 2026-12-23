@@ -482,13 +482,14 @@ def test_review_including_selection_scales_linearly(piece):
             False,
         ),
         ("- name: DB_PASSWORD\n  value: {v}\n", "", True),
+        ("ParameterKey=DBPassword,ParameterValue={v} ", "", True),
         (
             '+    # {{\n+    #   "name": "DB_PASSWORD",\n+    #   "value": "{v}"\n+    # }}\n',
             "",
             True,
         ),
     ],
-    ids=["dense", "names-only", "unclosed", "yaml", "line-marks"],
+    ids=["dense", "names-only", "unclosed", "yaml", "cli", "line-marks"],
 )
 def test_name_value_pairs_scale_linearly(template, tail, has_pairs):
     f = FakeFactory(497)

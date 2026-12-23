@@ -23,6 +23,7 @@ PASSWORD = "pair-password"
 SECRET = "pair-secret"
 JSON = '{{"name":"DB_PASSWORD","value":"{v}"}}'
 YAML = "- name: DB_PASSWORD\n  value: {v}"
+CLI = "ParameterKey=DBPassword,ParameterValue={v}"
 
 POSITIVES = [
     (JSON, VALUE, "medium", PASSWORD),
@@ -86,11 +87,35 @@ POSITIVES = [
     ('{{"name":"Cookie","value":"{v}"}}', "sid=" + VALUE, "low", SECRET),
     ('{{"key":"Authorization","value":"bEaReR {v}"}}', F.mixed(80), "medium", SECRET),
     ('{{"key":"Authorization","value":"Basic {v}"}}', F.mixed(80), "medium", SECRET),
+    ('{{"ParameterKey":"DBPassword","ParameterValue":"{v}"}}', VALUE, "medium", PASSWORD),
+    ('{{"OutputKey":"ApiKey","OutputValue":"{v}"}}', VALUE, "medium", SECRET),
+    ("{{ ParameterKey: 'DBPassword', ParameterValue: '{v}' }}", VALUE, "medium", PASSWORD),
+    ("{{ parameterKey: 'DBPassword', parameterValue: '{v}' }}", VALUE, "medium", PASSWORD),
+    ("{{ OutputKey: 'ApiKey', OutputValue: '{v}' }}", VALUE, "medium", SECRET),
+    ("{{ outputKey: 'ApiKey', outputValue: '{v}' }}", VALUE, "medium", SECRET),
+    ("- ParameterKey: DBPassword\n  ParameterValue: {v}", VALUE, "medium", PASSWORD),
+    ("- OutputKey: ApiKey\n  OutputValue: {v}", VALUE, "medium", SECRET),
+    ("--parameters " + CLI + " ParameterKey=Env,ParameterValue=prod", VALUE, "medium", PASSWORD),
+    (CLI, "enabled", "low", PASSWORD),
+    ('{{"ParameterKey":"DBPassword","Value":"{v}"}}', VALUE, "medium", PASSWORD),
+    ('[{{ParameterKey="DBPassword",ParameterValue="{v}"}}]', VALUE, "medium", PASSWORD),
 ]
 
 
 def detect(text, **kwargs):
     return cli.detect_unit(Unit(text, "notes.txt", "text"), RULES, LABELS, **kwargs)
+
+
+def assert_one_pair(text, value):
+    (hit,) = detect(text)
+    start = text.index(value)
+    assert (hit.start, hit.end, hit.value, hit.confidence, hit.rule_ids) == (
+        start,
+        start + len(value),
+        value,
+        "medium",
+        [PASSWORD],
+    )
 
 
 @pytest.mark.parametrize("where", ["text", "csv"])
@@ -287,11 +312,70 @@ def test_line_head_search_limit(column):
         "- name: DB_PASSWORD\n  value: '{v}",
         '{{"name":"DB_PASSWORD","value":"{v} is a setting"}}',
         '{{"name":"DB_PASSWORD","value":"日本語の値"}}',
-        '{{"ParameterKey":"DBPassword","ParameterValue":"{v}"}}',
+        '{{"OptionName":"DBPassword","OptionValue":"{v}"}}',
+        '[{{"ParameterKey":"DBPassword"}},{{"ParameterKey":"Env","ParameterValue":"{v}"}}]',
+        "ParameterKey=Env,ParameterValue={v}",
+        "ParameterKey=DBPassword,UsePreviousValue=true ParameterKey=Env,ParameterValue={v}",
+        "ParameterKey=DBPassword ParameterValue={v}",
+        "ParameterValue={v},ParameterKey=DBPassword",
+        'ParameterKey=DBPassword,ParameterValue="{v}',
+        'ParameterKey=DBPassword,ParameterValue="{v} is a setting"',
+        'ParameterKey="DB Password",ParameterValue={v}',
+        "ParameterKey=DBPassword,ParameterValue=<password>",
+        "ParameterKey=DBPassword,ParameterValue=$DB_PASSWORD",
+        "ParameterKey=DBPassword,ParameterValue=$(cat {v})",
+        "ParameterKey=DBPassword,ParameterValue=`cat {v}`",
+        "ParameterKey=DBPassword,ParameterValue={{{{resolve:ssm:{v}}}}}",
     ],
 )
 def test_negative(template):
     assert detect(template.format(v=VALUE)) == []
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        CLI + ",UsePreviousValue=false",
+        CLI + " \\\n  ParameterKey=Env,ParameterValue=prod",
+        CLI + "\\\n  ParameterKey=Env,ParameterValue=prod",
+        "--parameters '" + CLI + "' --region x",
+        "ParameterKey=DBPassword,ParameterValue='{v}'",
+        'ParameterKey="DBPassword",ParameterValue="{v}"',
+        "ParameterKey=DB_PASSWORD,ParameterValue={v}",
+        "parameterKey=DBPassword,parameterValue={v}",
+        '["' + CLI + '","ParameterKey=Env,ParameterValue=prod"]',
+        r'"run":"aws \"' + CLI + r'\" --region x"',
+        r'"run":"aws ParameterKey=DBPassword,ParameterValue=\"{v}\" --region x"',
+        '"run":"aws ' + CLI + r'\naws x"',
+        "'[{{" + CLI + "}}]'",
+        "$(aws " + CLI + ")",
+        "（" + CLI + "）",
+        "`" + CLI + "`",
+        "<code>" + CLI + "</code>",
+        CLI + "<br>次の行",
+        CLI + "を渡す",
+        r'"run":"aws x \\\n' + CLI + '"',
+    ],
+)
+def test_cli_value_end(template):
+    text = template.format(v=VALUE)
+    assert_one_pair(text, VALUE)
+
+
+@pytest.mark.parametrize(
+    "template,value",
+    [
+        (CLI, F.mixed(8) + r"\," + F.mixed(8)),
+        (CLI, F.mixed(8) + r"\\," + F.mixed(8)),
+        (CLI, F.mixed(8) + r"\$" + F.mixed(8)),
+        (CLI, F.mixed(8) + r"\_" + F.mixed(8)),
+        (CLI, F.mixed(8) + "=;&<" + F.mixed(8, (DIGITS,))),
+        (CLI.replace("{v}", '"{v}"'), F.mixed(8) + "," + F.mixed(8)),
+        ("<code>" + CLI + "</code>", F.mixed(16) + "=="),
+    ],
+)
+def test_cli_value_keeps_symbols(template, value):
+    assert_one_pair(template.format(v=value) + " --region x", value)
 
 
 @pytest.mark.parametrize("prefix", list("*&!|>%@`[{"))
