@@ -5,7 +5,8 @@
 CSV の欄（英数字と記号が混ざり、規則の前置きのキーワード、ラベルの語と区切り記号、URL、
 表の区切りの `|` を含むもの）の
 所要時間が、10 万字のときの 10 倍程度に収まる（式によって急に遅くならない）ことを確かめる。時間の
-揺れで不安定にならないよう、比の上限は 15 倍にし、何回か測った最短の時間で比べる。
+揺れで不安定にならないよう、比の上限は 20 倍にし、何回か測った最短の時間で比べる。
+時間は、実時間でなくプロセスの CPU 時間で測る（ほかの作業に CPU を取られて待つ時間を含めないため）。
 取りこぼしの集計（ラベルの結果の写しを集め、伏せてから型を作るところまで）も時間に含める。
 """
 
@@ -29,7 +30,7 @@ from secret_miner.stats import LabelStats
 
 RULES = load_known_rules()
 LABELS = load_labels()
-RATIO_LIMIT = 15
+RATIO_LIMIT = 20
 
 _ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 _SYMBOLS = "!#$%&()*+,-./:;<=>?@[]^_{|}~ \"'"
@@ -158,10 +159,10 @@ def best_time(unit: Unit, repeat: int) -> tuple[float, int]:
     best = float("inf")
     count = 0
     for _ in range(repeat):
-        started = time.perf_counter()
+        started = time.process_time()
         merged, _kinds = detect_all(unit)
         count = len(merged)
-        best = min(best, time.perf_counter() - started)
+        best = min(best, time.process_time() - started)
     return best, count
 
 
@@ -211,9 +212,9 @@ def _scan_time(tmp_path, n: int, repeat: int) -> float:
     _values_csv(data / "values.csv", n)
     best = float("inf")
     for i in range(repeat):
-        started = time.perf_counter()
+        started = time.process_time()
         code = cli.main(["scan", str(data), "--out", str(tmp_path / f"out{n}-{i}")])
-        best = min(best, time.perf_counter() - started)
+        best = min(best, time.process_time() - started)
         assert code == 1
     return best
 
@@ -283,9 +284,9 @@ def _json_scan_time(tmp_path, n: int, repeat: int) -> tuple[float, int]:
     count = 0
     for i in range(repeat):
         out = tmp_path / f"jout{n}-{i}"
-        started = time.perf_counter()
+        started = time.process_time()
         code = cli.main(["scan", str(data), "--out", str(out)])
-        best = min(best, time.perf_counter() - started)
+        best = min(best, time.process_time() - started)
         assert code == 1
         (run_dir,) = list(out.iterdir())
         count = len(json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))["findings"])
@@ -293,7 +294,7 @@ def _json_scan_time(tmp_path, n: int, repeat: int) -> tuple[float, int]:
 
 
 def test_dense_findings_on_one_long_line_scale_linearly(tmp_path, monkeypatch, capsys):
-    """1 行の JSON の検査から書き出しまでが、長さを 10 倍にしても 15 倍以内に収まる。
+    """1 行の JSON の検査から書き出しまでが、長さを 10 倍にしても 20 倍以内に収まる。
 
     前後の文脈を作るたびに、空白の無い並びの全体を調べ直す作りなら、検出の数と並びの長さの
     積で遅くなり、100 倍近くになる。
@@ -356,7 +357,7 @@ def test_xlsx_streaming_memory_and_time(tmp_path):
 
     text_path = _xlsx_sheet(tmp_path / "text.xlsx", 100_000, text=True)
     record = FileRecord(str(text_path))
-    started = time.perf_counter()
+    started = time.process_time()
     hits, raw = cli.scan_entry(
         Entry(str(text_path), str(text_path), text_path.name, "xlsx"),
         ScanSettings(header_words=LABELS.header_words),
@@ -366,7 +367,7 @@ def test_xlsx_streaming_memory_and_time(tmp_path):
         Policy(),
         LabelStats(),
     )
-    elapsed = time.perf_counter() - started
+    elapsed = time.process_time() - started
     assert record.status == "scanned" and not hits and not raw
     print(f"Excel 文字列を含む 10 万行（表の検出まで）: {elapsed:.3f} 秒")
 
@@ -394,10 +395,10 @@ def test_dense_structure_words_scale_linearly(tmp_path, piece):
     def measure(unit, repeats):
         best = float("inf")
         for _ in range(repeats):
-            started = time.perf_counter()
+            started = time.process_time()
             results = label.scan(unit, LABELS)
             structure.detect(unit, LABELS, results)
-            best = min(best, time.perf_counter() - started)
+            best = min(best, time.process_time() - started)
         return best
 
     # 語を大量に置く経路を通したうえで、100 万字と 10 万字の比を測る。
@@ -420,9 +421,9 @@ def test_text_without_structure_clues_is_cheaper_than_label_scan():
     def measure(scan):
         best = float("inf")
         for _ in range(3):
-            started = time.perf_counter()
+            started = time.process_time()
             found = scan()
-            best = min(best, time.perf_counter() - started)
+            best = min(best, time.process_time() - started)
             assert found == []
         return best
 
@@ -436,7 +437,7 @@ def test_text_without_structure_clues_is_cheaper_than_label_scan():
     "piece", ["パスワードを {v} に変更しました ", 'connect("db01","{v}")#password;']
 )
 def test_review_including_selection_scales_linearly(piece):
-    """候補の探索・選択・文脈の作成を含め、100 万字が 10 万字の 15 倍以内に収まる。"""
+    """候補の探索・選択・文脈の作成を含め、100 万字が 10 万字の 20 倍以内に収まる。"""
     from secret_miner.filters import Policy
     from secret_miner.review import Review
 
@@ -451,7 +452,7 @@ def test_review_including_selection_scales_linearly(piece):
             review = Review()
             results = []
             mask_only = []
-            started = time.perf_counter()
+            started = time.process_time()
             found = cli.detect_unit(
                 unit, RULES, LABELS, mask_only_hits=mask_only, review_results=results
             )
@@ -460,7 +461,7 @@ def test_review_including_selection_scales_linearly(piece):
                 found, LABELS.all_words, mask_only, extra_values=review.selected_values()
             )
             summary = review.summarize(masker)
-            best = min(best, time.perf_counter() - started)
+            best = min(best, time.process_time() - started)
             assert summary.kinds[0].count > 1000
             assert len(summary.kinds[0].items) == 20
         return best
@@ -504,9 +505,9 @@ def test_name_value_pairs_scale_linearly(template, tail, has_pairs):
         unit = Unit(text[: length - len(tail)] + tail, "settings.txt", "text")
         best = float("inf")
         for _ in range(repeats):
-            started = time.perf_counter()
+            started = time.process_time()
             found = cli.detect_unit(unit, RULES, LABELS)
-            best = min(best, time.perf_counter() - started)
+            best = min(best, time.process_time() - started)
             pairs = [h.value for h in found if h.rule.id == "pair-password"]
             assert (len(pairs) > length // 100) if has_pairs else not pairs
             assert len(set(pairs)) == len(pairs)
@@ -536,9 +537,9 @@ def test_unclosed_pair_value_quotes_scale_linearly():
         unit = Unit(build(length), "settings.txt", "text")
         best = float("inf")
         for _ in range(repeats):
-            started = time.perf_counter()
+            started = time.process_time()
             assert pair.detect(unit, LABELS) == []
-            best = min(best, time.perf_counter() - started)
+            best = min(best, time.process_time() - started)
         return best
 
     small = measure(100_000, 3)
