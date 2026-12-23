@@ -1,5 +1,11 @@
 # 変更履歴
 
+## [未リリース]
+
+### 追加
+
+- CloudFormation のパラメータの組（`{"ParameterKey":"DBPassword","ParameterValue":"<値>"}`）と出力の組（`OutputKey` と `OutputValue`）から値を拾う。JSON や YAML などの書き方のほか、AWS CLI の引数の `ParameterKey=DBPassword,ParameterValue=<値>` も対象
+
 ## [1.1.0] - 2026-12-23
 
 ### 追加

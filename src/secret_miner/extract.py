@@ -134,7 +134,7 @@ def _is_fullwidth_symbol(c: str) -> bool:
     return 0xFF01 <= ord(c) <= 0xFF5E and not c.isalnum()
 
 
-def _strip_tail(norm: str, text: str, start: int, end: int) -> int:
+def strip_tail(norm: str, text: str, start: int, end: int) -> int:
     """末尾の、元のデータで全角だった記号と、対応の取れない閉じ括弧・引用符を除いた終わり。"""
     counts = {c: norm.count(c, start, end) for c in "()[]{}<>\"'`"}
     while end > start:
@@ -235,7 +235,7 @@ def extract_value(norm: str, text: str, pos: int, *, particles: bool) -> Extract
     wrapped = closing is not None and norm.startswith(closing, end)
     closed_wrapper = wrapped and closer != "**"
     if not wrapped:
-        end = _strip_tail(norm, text, start, end)
+        end = strip_tail(norm, text, start, end)
     if end <= start:
         return Extracted(start, match.end(), Reason.NO_VALUE)
     if _followed(norm, end, particles):
