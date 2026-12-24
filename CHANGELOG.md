@@ -9,6 +9,7 @@
 ### 変更
 
 - `db.root_password` や `res.data.accessToken` のように、末尾の名前がパスワードやトークンを表すコードの式と、`var`・`local`・`module`・`data`・`each` で始まる Terraform の参照を、値とみなさずに除外する
+- AWS Secrets Manager の ARN（`arn:aws:secretsmanager:…:secret:<名前>`）の中では、ラベルを探さない。これまでは `secret` をラベルとみなし、後ろの名前を認証情報として出していた。`arn:aws` で始まる値は参照として除外し、ARN の中の並びは見落としの確認の対象にもしない
 
 ## [1.1.0] - 2026-12-23
 

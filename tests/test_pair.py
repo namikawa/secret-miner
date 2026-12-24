@@ -543,7 +543,12 @@ def test_pair_only_names_are_not_review_clues():
 
 @pytest.mark.parametrize(
     "value",
-    ["prod-${var.stage}", "prod-{{var.stage}}", "@Microsoft.KeyVault(SecretUri=prod)"],
+    [
+        "prod-${var.stage}",
+        "prod-{{var.stage}}",
+        "@Microsoft.KeyVault(SecretUri=prod)",
+        "arn:aws:ssm:ap-northeast-1:123456789012:parameter/prod/db1",
+    ],
 )
 @pytest.mark.parametrize("shape", ["label", "table", "pair"])
 def test_reference_exclusions(tmp_path, scan, shape, value):

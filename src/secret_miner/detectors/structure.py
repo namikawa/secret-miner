@@ -12,7 +12,7 @@ import unicodedata
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
-from ..extract import WRAPPERS, escaped_quote_end, extract_value, url_spans
+from ..extract import WRAPPERS, arn_spans, escaped_quote_end, extract_value, url_spans
 from ..normalize import word_key
 from ..rules import CONFIDENCE_RANK, Labels
 from ..sources import Unit
@@ -281,6 +281,8 @@ def detect(
     starts = [line.start for line in lines]
     urls = url_spans(norm) if "://" in norm else []
     url_starts = [s for s, _ in urls]
+    arns = arn_spans(norm)
+    arn_starts = [s for s, _ in arns]
     matcher = label.matcher_for(labels)
     found: dict[tuple[int, int, str], Hit] = {}
 
@@ -306,6 +308,10 @@ def detect(
     def in_url(at: int) -> bool:
         i = bisect.bisect_right(url_starts, at) - 1
         return i >= 0 and at < urls[i][1]
+
+    def in_arn(at: int) -> bool:
+        i = bisect.bisect_right(arn_starts, at) - 1
+        return i >= 0 and at < arns[i][1]
 
     matches: dict[int, list[int]] = {}
     for start, end in proximity_spans:
@@ -372,6 +378,7 @@ def detect(
                 discard_reason(value, secret=False, password=True) is None
                 and is_detect_like(value)
                 and not in_url(span[0])
+                and not in_arn(span[0])
             ):
                 add(span, PROXIMITY_RULE)
 

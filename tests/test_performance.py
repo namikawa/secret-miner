@@ -381,6 +381,7 @@ def test_xlsx_streaming_memory_and_time(tmp_path):
         "PW ",
         "PW パスワード ",
         '認証 \\"password\\":\\"',
+        "認証 DB_SECRET=arn:aws:secretsmanager:*:*:secret:app,PW=",
     ],
 )
 def test_dense_structure_words_scale_linearly(tmp_path, piece):

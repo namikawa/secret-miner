@@ -36,8 +36,8 @@ words = [
     "string", "str", "null", "nil", "undefined", "true", "false", "int", "integer", "bool",
     "boolean", "object", "char", "varchar", "text",
 ]
-# ひな形の先頭の語。値がこれで始まれば捨てる（`your-api-key`、`YOUR_ACCESS_TOKEN` など）
-prefixes = ["your", "@microsoft.keyvault("]
+# ひな形と参照の先頭の語。値がこれで始まれば捨てる（`your-api-key`、`YOUR_ACCESS_TOKEN`、AWS の ARN など）
+prefixes = ["your", "@microsoft.keyvault(", "arn:aws"]
 # コードの式の先頭の名前。`<名前>.<名前>` の形の値の先頭がこれなら捨てる
 # （`process.env.X`、Terraform の `data.aws_ssm_parameter.db.value` など）
 code_roots = [

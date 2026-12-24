@@ -108,6 +108,20 @@ def test_exclusions_before_and_after_splitting(example):
     assert sum(review.counts.values()) == 0
 
 
+@pytest.mark.parametrize(
+    "template", ["DB_SECRET={arn} を {v} に変更", "シークレットの控え\n{arn}<br>{v}"]
+)
+def test_arn_parts_are_not_candidates(template):
+    """ARN の中の並びは候補にせず、外の並びは候補のまま残す。"""
+    value = FakeFactory(452).mixed(14)
+    arn = "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:prod/db1-Xy12Zw"
+    review, found = collect(template.format(arn=arn, v=value))
+    assert not found
+    assert review.counts == {k: int(k == "secret") for k in KINDS}
+    (sample,) = review.samples("secret")
+    assert sample.value == value
+
+
 def test_detected_spans_allowlist_and_path_units():
     value = FakeFactory(454).mixed(14)
     review, found = collect(f"パスワード：{value}")
