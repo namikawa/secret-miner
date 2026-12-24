@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from . import values
 from .detectors import Hit, label, structure
 from .detectors.url import is_uuid
-from .extract import url_spans
+from .extract import arn_spans, url_spans
 from .filters import Policy
 from .mask import CONTEXT_WIDTH, ContextPart, Masker, context_text
 from .rules import Labels
@@ -138,27 +138,26 @@ def line_bounds(norm: str) -> tuple[list[int], list[int]]:
 
 
 class Splitter:
-    """ASCII の並びを要素と区切り（ラベルの語の区間を含む）で分け、端の記号を外した区間を返す。"""
+    """ASCII の並びを要素と区切り（ラベルの語と ARN を含む）で分け、端の記号を外した区間を返す。"""
 
     def __init__(self, norm: str, results: list[label.LabelResult]) -> None:
         self.norm = norm
-        # ラベルの語の区間も分割する。各並びにつき重なる語だけを見る。
-        self.label_spans = sorted((r.start, r.end) for r in results)
-        self.label_starts = [s for s, _ in self.label_spans]
-        self.label_ends = [e for _, e in self.label_spans]
+        # ラベルの語と、ARN（値の置き場所を指す参照）の区間でも分割する
+        arns = arn_spans(norm)
+        self.arns = _Intervals(arns)
+        self.breaks = _Intervals([(r.start, r.end) for r in results] + arns)
 
     def pieces(self, start: int, end: int) -> Iterator[tuple[int, int]]:
         """[start, end) の中の切り出した値の区間（空のこともある）を、位置の順に返す。"""
         norm = self.norm
         for run in _RUN.finditer(norm, start, end):
             for element in _ELEMENT.finditer(norm, run.start(), run.end()):
-                if _excluded_element(element.group()):
-                    continue
                 rs, re_ = element.span()
+                # ARN を含む要素は、ARN の外を見るため、全体では除かない
+                if not self.arns.overlaps(rs, re_) and _excluded_element(element.group()):
+                    continue
                 cuts = [(m.start(), m.end()) for m in _SPLIT.finditer(norm, rs, re_)]
-                lo = bisect.bisect_right(self.label_ends, rs)
-                hi = bisect.bisect_left(self.label_starts, re_)
-                cuts.extend((max(rs, s), min(re_, e)) for s, e in self.label_spans[lo:hi])
+                cuts.extend((rs + s, rs + e) for s, e in self.breaks.clipped(rs, re_))
                 pos = rs
                 for cs, ce in sorted(cuts) + [(re_, re_)]:
                     if cs > pos:

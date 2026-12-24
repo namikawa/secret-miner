@@ -18,6 +18,7 @@
   バックスラッシュも飾り・包みに含め、値のエスケープを戻さずに採る
 - URL の中では働かない（URL の中の値は URL の検出器が扱う）。URL の直後に続く `<…>`（URL は `<` の
   手前で終わる）も、URL の中のひな形（`postgres://user:<password>@host/db`）とみなし、ラベルを探さない
+- AWS Secrets Manager の ARN（`arn:aws:secretsmanager:…:secret:<名前>`）の中でも、ラベルを探さない
 
 ラベルが当たった箇所ごとに、値を採ったか、値が無かったか、どの理由で捨てたか（values.Reason）を
 返す（scan）。detect は、採った値の候補（Hit）だけを返す。
@@ -34,6 +35,8 @@ from functools import lru_cache
 from ..extract import (
     WRAPPERS,
     Extracted,
+    arn_end,
+    arn_spans,
     escaped_quote_end,
     extract_after_id,
     extract_phrase,
@@ -524,6 +527,11 @@ def _read(
     if kind is None or pos >= n or norm[pos] in _LINE_BREAKS:
         result.reason = Reason.NO_VALUE
         return result, end
+    # 値が ARN なら参照。`,` などで続く後ろのラベルを、ARN の終わりから探し直す
+    after_arn = arn_end(norm, pos)
+    if after_arn is not None:
+        result.reason = Reason.TEMPLATE
+        return result, after_arn
 
     strong_separator = kind in ("symbol", "ha")
     particles = kind in ("ha", "space", "is")
@@ -583,6 +591,10 @@ def scan(unit: Unit, labels: Labels) -> list[LabelResult]:
     url_starts = [s for s, _ in urls]
     templates = _url_templates(norm, urls) if urls else []
     template_starts = [s for s, _ in templates]
+    # Secrets Manager の ARN の `secret` は種類の名前。ほかのサービスの ARN は、末尾の名前がラベルに
+    # なることがある（`…:parameter/prod/db/password: <値>`）ので、中も探す
+    arns = arn_spans(norm, "secretsmanager")
+    arn_starts = [s for s, _ in arns]
     bold_positions = _bold_transitions(norm)
     results: list[LabelResult] = []
     pos = 0
@@ -594,6 +606,8 @@ def scan(unit: Unit, labels: Labels) -> list[LabelResult]:
         url_end = _url_end_at(urls, url_starts, start)
         if url_end is None and templates:
             url_end = _url_end_at(templates, template_starts, start)
+        if url_end is None and arns:
+            url_end = _url_end_at(arns, arn_starts, start)
         if url_end is not None:
             pos = url_end
             continue

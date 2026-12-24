@@ -20,10 +20,12 @@ WEAK = F.mixed(6, (LOWER, DIGITS))
 PROX = "proximity-password"
 NEXT = "nextline-password"
 SECRET = "nextline-secret"
+ARN = "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:prod/db-Xy12Zw"
 PROXIMITY_POSITIVES = [
     ("■ステージング環境の認証　alice　{v}", STRONG, "medium", PROX),
     ("ログイン情報：alice@example.com / {v}", STRONG, "medium", PROX),
     ("【管理画面】https://admin.example.com/　admin　{v}", STRONG, "medium", PROX),
+    ("認証 ID:arn:aws:iam::123456789012:user/alice / {v}", STRONG, "medium", PROX),
     ("共有アカウント　alice/{v}", STRONG, "medium", PROX),
     ("■本番 FTP\nalice / {v}", STRONG, "medium", PROX),
     ("認証　alice　{v}", WEAK, "low", PROX),
@@ -64,6 +66,9 @@ PROXIMITY_NEGATIVES = [
     "SSH で ec2-user@10.0.0.1 に接続する",
     "ログイン　Chrome　120　Windows11",
     "管理画面 https://admin.example.com/login",
+    f"ログイン情報: {ARN}",
+    f"接続情報\n{ARN}",
+    "認証 https://example.test/?arn=arn:aws:secretsmanager:<region>:*:secret:prod/db-Xy12Zw",
     "認証 OAuth2.0",
     "SSH 接続\nssh user@host01",
     f"https://example.com/SSH/alice/{STRONG}",

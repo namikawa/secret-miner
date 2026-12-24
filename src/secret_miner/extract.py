@@ -1,4 +1,4 @@
-"""値の切り出し（6.3）と、URL の範囲（6.4）。
+"""値の切り出し（6.3）と、URL・ARN の範囲（6.4、6.2）。
 
 位置は、検査の単位の中の位置（元の文字列と、全角を半角にした写しで同じ）で扱う。切り出しは
 写し（norm）の上で行い、全角だったかどうかは元の文字列（text）で見る。
@@ -66,6 +66,37 @@ def url_spans(norm: str) -> list[tuple[int, int]]:
         if end > body:
             spans.append((start, end))
         pos = max(end, body)
+
+
+# ---------------------------------------------------------------------------
+# AWS の ARN の範囲（6.2）
+
+# `arn:<パーティション>:<サービス>:<リージョン>:<アカウント>:<リソース>`。値の置き場所を指す参照で、
+# 値そのものではない。サービスのほかは、`${AWS::Region}`・`{{ region }}`・`<region>`・`*` のような
+# 変数やひな形のこともある
+_ARN_VAR = r"(?:\$\{|\$?\{\{)[^{}\r\n]{1,64}\}{1,2}"
+_ARN_FIELD = rf"(?:{_ARN_VAR}|[^\s\"',;=:]{{0,64}})"
+# 名前の中の `<…>` と `{…}` は、区切りの後ろだけ（名前の直後に続く `<div>` などのタグを除く）
+_ARN_NAME_PART = r"(?<=[:/_.-])(?:<[^<>/\s\"']{3,64}>|\{[^{}\s\"']{1,64}\})"
+_ARN = (
+    rf"(?<![0-9A-Za-z])arn:(?=aws|[$<{{*%]){_ARN_FIELD}:(?P<service>[a-z0-9-]{{1,64}})"
+    rf":{_ARN_FIELD}:{_ARN_FIELD}:(?:{_ARN_VAR}|{_ARN_NAME_PART}|[0-9A-Za-z/_+.@:*$%-])*+"
+)
+_ARN_RE = re.compile(_ARN)
+_WRAPPED_ARN_RE = re.compile(rf"[^\w\s]{{0,8}} ?{_ARN}")
+
+
+def arn_spans(norm: str, service: str | None = None) -> list[tuple[int, int]]:
+    """文字列の中の ARN の範囲を、位置の順に返す。service があれば、そのサービスのものだけ。"""
+    if "arn:" not in norm:
+        return []
+    return [m.span() for m in _ARN_RE.finditer(norm) if service in (None, m["service"])]
+
+
+def arn_end(norm: str, pos: int) -> int | None:
+    """pos から始まる値（包む記号が前にあってもよい）が ARN なら、ARN の終わり。"""
+    match = _WRAPPED_ARN_RE.match(norm, pos)
+    return match.end() if match is not None else None
 
 
 # ---------------------------------------------------------------------------

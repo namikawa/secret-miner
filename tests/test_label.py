@@ -769,6 +769,76 @@ def test_free_form_rules_detect_four_chars(text, value, rule_id):
 
 
 # ---------------------------------------------------------------------------
+# AWS の ARN（6.2、6.7）
+
+ARN = "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:"
+SSM_ARN = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/prod/db/password"
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        ARN + "app-AbCdEf",
+        f"DB_SECRET={ARN}app-AbCdEf",
+        f"secret_arn:{ARN}app-AbCdEf",
+        f"db_password = {SSM_ARN}",
+        # 名前とキーがラベルの形をしている
+        f'"valueFrom": "{ARN}prod/db/password-Xy12Zw:password::"',
+        ARN + "app/token:value1234::",
+        ARN + "<secret-name>:password:AWSCURRENT:",
+        ARN + "%s/$ENV:password:AWSCURRENT:",
+        # ID と値の形に読める
+        f"ID/PW: {ARN}prod/db1-Xy12Zw",
+        f"ID/PW: `{ARN}prod/db1-Xy12Zw`",
+        "ID/PW: arn:aws:ssm:ap-northeast-1:123456789012:parameter/prod/db1",
+        # パーティション・リージョン・アカウントの、ほかの値と、変数・ひな形
+        "arn:aws-us-gov:secretsmanager:us-gov-west-1:123456789012:secret:app-AbCdEf",
+        "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:app-AbCdEf",
+        "arn:aws:secretsmanager:${cfg:secret:region}:{{ account }}:secret:app-AbCdEf",
+        "arn:aws:secretsmanager:${opt:region, 'us-east-1'}:123456789012:secret:app-AbCdEf",
+        "arn:%s:secretsmanager:%s:%s:secret:app-AbCdEf",
+        "arn:aws:secretsmanager:{region}:*:secret:{env}/app/token:value1234::",
+        "arn:aws:secretsmanager:*:*:secret:${var.env}/app/token:value1234::",
+        "https://example.test/?arn=arn:aws:secretsmanager:<region>:<account-id>:secret:app-AbCdEf",
+    ],
+)
+def test_arn_is_not_value(unit_of, where, text):
+    assert hits(unit_of(text, where)) == []
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize(
+    "template,rule",
+    [
+        (ARN + "app-AbCdEf password={v}", PW),
+        (ARN + "app-Secret password: {v}", PW),
+        (ARN + "app-AbCdEf<br>password: {v}", PW),
+        (ARN + "app-AbCdEf<div>password: {v}</div>", PW),
+        (ARN + 'app-AbCdEf{"user":"admin","password":"{v}"}', PW),
+        (ARN + "app-AbCdEf{ password: {v} }", PW),
+        ('{"arn":"' + ARN + 'app-AbCdEf","password":"{v}"}', PW),
+        ("Variables={DB_SECRET=" + ARN + "app-AbCdEf,DB_PASSWORD={v}}", PW),
+        ("PARAM_PASSWORD=" + SSM_ARN + ",API_TOKEN={v}", SECRET),
+        (SSM_ARN + ": {v}", PW),
+        ('{"arn":"' + ARN + 'app-${Env}","password":"{v}"}', PW),
+        # ARN の形をしていない
+        ("service:secretsmanager:prod:secret: {v}", SECRET),
+        ("warn:aws:secretsmanager:prod:secret: {v}", SECRET),
+    ],
+)
+def test_value_next_to_arn_is_kept(unit_of, where, template, rule):
+    unit = unit_of(template.replace("{v}", STRONG), where)
+    assert spans(unit) == [(STRONG, "high", [rule])]
+
+
+def test_long_value_after_arn_is_kept():
+    """ARN と続きの代入を合わせると値の長さの上限を超えても、続きの値を拾う。"""
+    value = F.mixed(4000)
+    assert label_values(f"DB_SECRET={ARN}app-AbCdEf,API_TOKEN={value}") == [value]
+
+
+# ---------------------------------------------------------------------------
 # URL の範囲と、URL の中のラベル（6.4）
 
 
