@@ -8,9 +8,10 @@ from __future__ import annotations
 import csv
 import json
 import random
+from dataclasses import replace
 
 import pytest
-from fakes import DIGITS, LOWER, FakeFactory
+from fakes import DIGITS, LOWER, UPPER, FakeFactory
 
 from secret_miner.detectors import Hit, known, label
 from secret_miner.extract import WRAPPERS, url_spans
@@ -34,6 +35,11 @@ LONG = F.chars("base64", 1000)
 _KANA = "ぬゑゐぢづぴぷぺぽぱびぶべぼぎぐげござじずぜぞ"
 PHRASE = "".join(random.Random(5).choice(_KANA) for _ in range(6))
 PIN = "739"
+# 数字の無い値
+LETTERS = FakeFactory(32).mixed(10, (UPPER, LOWER))
+# 括弧を含む値
+BRACKET = f"{STRONG[:4]}){STRONG[4:]}"
+BRACKETS = f"{STRONG[:4]}({STRONG[4:8]}){STRONG[8:]}"
 
 
 def text_unit(text: str) -> Unit:
@@ -273,8 +279,6 @@ def test_id_pair_does_not_take_the_id():
 
 def test_labels_made_with_replace_work():
     """load_labels の外で語を足して作り直した語の一覧でも、同じように照らす。"""
-    from dataclasses import replace
-
     extended = replace(LABELS, password=LABELS.password | {"vaultcode", "合鍵"})
     unit = text_unit(f"VaultCode: {STRONG}\n合鍵：{STRONG2}\nｱｲｶｷﾞ: x")
     assert [h.value for h in label.detect(unit, extended)] == [STRONG, STRONG2]
@@ -766,6 +770,422 @@ def test_free_form_rules_detect_four_chars(text, value, rule_id):
     """値の形が決まっていない規則の、長さの下限（4 文字）ちょうどの値は拾う。"""
     found = known.detect(text_unit(text), RULES)
     assert [(h.value, h.rule.id) for h in found] == [(value, rule_id)]
+
+
+# ---------------------------------------------------------------------------
+# ラベルが続く形と、入れ物の中のラベル（6.2）
+
+# 書き方、値を持つラベルの語、確度、規則の ID
+LONG_NAME = "AWS_RDS_PRODUCTION_DATABASE_READ_REPLICA_PASSWORD"
+FOLLOWING = [
+    # 値の候補が、別のラベルと区切り記号で始まる
+    ("Access Token Secret: {v}", "Secret", "high", SECRET),
+    ("ACCESS TOKEN SECRET={v}", "SECRET", "high", SECRET),
+    ("Bearer Token: {v}", "Token", "high", SECRET),
+    ("Secret API Key: {v}", "API Key", "high", SECRET),
+    ("パスワード Password: {v}", "Password", "high", PW),
+    ("パスワード Passwordは{v}", "Password", "high", PW),
+    ("パスワード PW：{v}", "PW", "high", PW),
+    ("パスワード\tPassword: {v}", "Password", "high", PW),
+    ("【パスワード】PW：{v}", "PW", "high", PW),
+    ("認証情報: password={v}", "password", "high", PW),
+    ("認証情報: password = {v}", "password", "high", PW),
+    ("認証情報: token=password={v}", "password", "high", PW),
+    ("credentials: token: {v}", "token", "high", SECRET),
+    ("資格情報: DB1-PW= {v}", "PW", "high", PW),
+    ("資格情報: dbPw= {v}", "Pw", "high", PW),
+    ("資格情報: Client-Secret: {v}", "Client-Secret", "high", SECRET),
+    ("資格情報: __password__: {v}", "password", "high", PW),
+    ("**資格情報：**    password={v}", "password", "high", PW),
+    # 2 つのラベルを、まとめて囲む
+    ('"Twitter Access Token Secret"："{v}"', "Secret", "high", SECRET),
+    ("**`Access Token Secret`**：{v}", "Secret", "high", SECRET),
+    ("【認証情報 PW】：{v}", "PW", "high", PW),
+    ("【資格情報：Password】：{v}", "Password", "high", PW),
+    # 値の候補がラベルの語だけで、空白の後ろに値が続く
+    ("API Key Secret {v}", "Secret", "medium", SECRET),
+    ("Secret API Key {v}", "API Key", "medium", SECRET),
+    ("**API Key Secret** {v}", "Secret", "medium", SECRET),
+    ("| Access Token Secret | {v} |", "Secret", "high", SECRET),
+    ("| **Access Token Secret** | {v} |", "Secret", "high", SECRET),
+    ('"token": "Bearer {v}"', "Bearer", "medium", SECRET),
+    ("資格情報：PW {v}", "PW", "medium", PW),
+    ("資格情報: PW（本番）：{v}", "PW", "high", PW),
+    # 後ろのラベルだけが、包みの中にある
+    ("Access Token `Secret`: {v}", "Secret", "high", SECRET),
+    ("資格情報: [PW] = {v}", "PW", "high", PW),
+    ("初期パスワード: 【パスワード】 {v}", "パスワード", "high", PW),
+    ("資格情報：「パスワード」は{v}", "パスワード", "high", PW),
+    ('PW "token" {v}', "token", "medium", SECRET),
+]
+# 値をほかの記号で包むと結果が変わる形（変形の試験では、包む変形を使わない）
+FOLLOWING_QUOTED = [
+    # 候補の中に、ラベルの語で終わる名前と値がある（値を「」で包むと、前の値も残る）
+    ("資格情報: DB_PASSWORD={v}", "PASSWORD", "high", PW),
+    ("資格情報: prodDbPassword={v}", "Password", "high", PW),
+    ("資格情報: spring.datasource.password={v}", "password", "high", PW),
+    (f"資格情報: {LONG_NAME}={{v}}", "PASSWORD", "high", PW),
+    # 候補か、後ろのラベルの値が、包みの中にある
+    ("資格情報「password={v}」", "password", "high", PW),
+    ("資格情報（DB_PASSWORD={v}）", "PASSWORD", "high", PW),
+    ("資格情報: password='{v}'", "password", "high", PW),
+    ("資格情報: token=password=「{v}」", "password", "high", PW),
+    ("'secret' => ['password' => '{v}']", "password", "high", PW),
+    ("資格情報: `password={v}`,`host=db01`", "password", "high", PW),
+    ('資格情報: "password" = "{v}"', "password", "high", PW),
+    ("資格情報: `PW:` {v}", "PW", "high", PW),
+    ('{"secret":"password={v}","host":"db01"}', "password", "high", PW),
+    ('{"secret":"password={v}","host":"${DB_HOST}"}', "password", "high", PW),
+    ('{"secret":"password: {v}","host":"${DB_HOST}"}', "password", "high", PW),
+    ('{"secret":"password=\\"{v}\\""}', "password", "high", PW),
+    ('{"token":"Bearer {v}","user":"alice","id":1}', "Bearer", "medium", SECRET),
+    ('{"m":"{\\"token\\":\\"Bearer {v}\\",\\"id\\":1}"}', "Bearer", "medium", SECRET),
+    ('{"m":"{\\"secret\\":\\"password={v}\\",\\"id\\":\\"1\\"}"}', "password", "high", PW),
+]
+CONTAINERS = [
+    ('{"credentials":{"password":"{v}"}}', "password", "high", PW),
+    ('{"credentials": {"password": "{v}"}}', "password", "high", PW),
+    ('{"credentials":{"user":"alice","password":"{v}"}}', "password", "high", PW),
+    ('{"credentials":[{"password":"{v}"}]}', "password", "high", PW),
+    ('{"credentials": [ {"password": "{v}"} ]}', "password", "high", PW),
+    ('{"credentials":{"token":{"password":"{v}"}}}', "password", "high", PW),
+    ('{"Credentials":{"Id":"x","SecretAccessKey":"{v}"}}', "SecretAccessKey", "high", SECRET),
+    ('{"m":"{\\"credentials\\":{\\"password\\":\\"{v}\\"}}"}', "password", "high", PW),
+    ('credentials = {"password"=>"{v}"}', "password", "high", PW),
+    ("credentials: {password: {v}}", "password", "high", PW),
+    ('credentials: {password:\t"{v}"}', "password", "high", PW),
+    ("credentials:{user:'alice',password:'{v}'}", "password", "high", PW),
+    ("const credentials={password:`{v}`};", "password", "high", PW),
+    ("credentials: {password:「{v}」}", "password", "high", PW),
+    ('credentials = {password = "{v}", user = "alice"}', "password", "high", PW),
+    ("credentials={password={v}}", "password", "high", PW),
+]
+
+
+def _check_label(unit: Unit, word: str, conf: str, rule: str) -> list[label.LabelResult]:
+    """値の区間・確度・規則の ID と、値を持つラベルを確かめ、ほかのラベルの結果を返す。"""
+    at = unit.text.index(STRONG)
+    found = [(h.start, h.end, h.confidence, h.rule_ids) for h in hits(unit)]
+    assert found == [(at, at + len(STRONG), conf, [rule])]
+    *others, last = label.scan(unit, LABELS)
+    assert (unit.text[last.start : last.end], last.reason) == (word, None)
+    assert (last.value.start, last.value.end) == (at, at + len(STRONG))
+    assert last.start == unit.text.rindex(word, 0, at)
+    return others
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize("template,word,conf,rule", FOLLOWING + FOLLOWING_QUOTED)
+def test_value_of_following_label(unit_of, where, template, word, conf, rule):
+    unit = unit_of(template.replace("{v}", STRONG), where)
+    # 前のラベルは、値を採れなかった箇所にも数えない
+    assert _check_label(unit, word, conf, rule) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # 包みの中の、2 つ目からのラベルも読む
+        f'{{"secret":"password={STRONG} token={STRONG2}","host":"db01"}}',
+        # 包みの中の最後のラベルの値が、包みの外にある（引用符の対応が崩れた文）
+        f'secret: "password={STRONG} token="{STRONG2}"',
+        # 値の直後に、日本語のラベルが続く
+        f"パスワード：{STRONG}トークン：{STRONG2}",
+        # 配列の中の、2 つ目からの入れ物も読む
+        f'{{"credentials": [ {{"password": "{STRONG}"}}, {{"token": "{STRONG2}"}} ]}}',
+    ],
+)
+def test_all_labels_are_read(text):
+    found = [(h.value, h.start, h.rule_ids) for h in hits(text_unit(text))]
+    assert found == [(STRONG, text.index(STRONG), [PW]), (STRONG2, text.index(STRONG2), [SECRET])]
+
+
+@pytest.mark.parametrize(
+    "text,first",
+    [
+        # 矢印は、値の変更にも使う
+        ("PW: password → {v}", ("password", "low", [PW])),
+        ("PW: OldSecret ⇒ {v}", ("OldSecret", "high", [PW])),
+        ("PW: OldSecret -> {v}", ("OldSecret", "high", [PW])),
+        # ラベルの語は、弱い値そのものでもある
+        ("資格情報: Password {v}", ("Password", "low", [SECRET])),
+        ("資格情報: **Password** {v}", ("Password", "low", [SECRET])),
+        ('{"secret":"Password {v}","host":"db01"}', ("Password", "low", [SECRET])),
+        # ラベルの語で終わる名前は、値かもしれない
+        ("PW: TopSecret: {v}", ("TopSecret:", "high", [PW])),
+        ("Secret DB_PASSWORD: {v}", ("DB_PASSWORD:", "medium", [SECRET])),
+        ("資格情報: DB_PASSWORD= {v}", ("DB_PASSWORD=", "high", [SECRET])),
+        ("資格情報: DB_PASSWORD=「{v}」", ("DB_PASSWORD=", "high", [SECRET])),
+        ("資格情報: DB_PASSWORD= token={v}", ("DB_PASSWORD=", "high", [SECRET])),
+        (f"資格情報: {LONG_NAME}: {{v}}", (f"{LONG_NAME}:", "high", [SECRET])),
+        # 包みの中が、ラベルの語と区切り記号だけ
+        ("資格情報: `password:` {v}", ("password:", "high", [SECRET])),
+    ],
+)
+def test_value_of_previous_label_is_kept(text, first):
+    """どちらの値とも決められない形では、両方を拾う。"""
+    found = spans(text_unit(text.replace("{v}", STRONG)))
+    assert found[0] == first and [value for value, *_ in found[1:]] == [STRONG]
+    assert spans(text_unit(text.replace("{v}", "2026-12-25"))) == [first]
+
+
+@pytest.mark.parametrize(
+    "text,value",
+    [
+        (f"Server=db01;User ID=alice;Password={LETTERS}Pw=;Database=app", f"{LETTERS}Pw="),
+        (f"api_token={LETTERS}Pw=&type=user", f"{LETTERS}Pw="),
+        (f'ID/PW: alice / "{LETTERS}Pw=",role=read', f"{LETTERS}Pw="),
+        (f'ID/PW: alice / "{LETTERS}Pw=" (prod2026)', f"{LETTERS}Pw="),
+        (f'{{"secret":"Password xxxx","user":"alice","api_key":"{STRONG}"}}', STRONG),
+        (f'{{"secret":"Password reset","api_key":"{STRONG}"}}', STRONG),
+        (f'{{"secret":"Password ${{X}}","api_key":"{STRONG}"}}', STRONG),
+    ],
+)
+def test_value_is_not_lost(text, value):
+    """ラベルの語で終わる値も、ほかの項目の値も失わない。"""
+    assert value in [h.value for h in hits(text_unit(text))]
+
+
+def test_arrow_in_candidate():
+    """候補の中に、矢印とその後ろの値まで入っていれば、前の値は残さない。"""
+    assert spans(text_unit(f"資格情報: password->{STRONG}")) == [(STRONG, "high", [PW])]
+
+
+def test_labels_after_undecided_value_in_wrapper():
+    """包みの中の最初の値を決められないときも、続きのラベルは包みの中で読む。"""
+    text = f'{{"secret":"password: a1 token: {STRONG}","host":"db01"}}'
+    assert [h.value for h in hits(text_unit(text))] == ["password:", STRONG]
+
+
+@pytest.mark.parametrize("quote", ['"', '\\"'])
+def test_long_value_in_wrapper(quote):
+    """包みの中身が、値の長さの上限（4,096 文字）まで。"""
+    value = STRONG * 340
+    text = f"secret:{quote}password: {value}{quote},{quote}host{quote}:1"
+    assert spans(text_unit(text)) == [(value, "high", [PW])]
+    text = text.replace(value, value + "a" * (4096 - len("password: " + value)))
+    assert [len(h.value) for h in hits(text_unit(text))] == [4096 - len("password: ")]
+
+
+def _nested(prefix: str, value: str) -> str:
+    marks = ["\\" * n + '"' for n in range(20)]
+    return "".join(prefix + mark for mark in marks) + value + "".join(reversed(marks))
+
+
+@pytest.mark.parametrize(
+    "text,limit",
+    [
+        # 20 段の包みの入れ子
+        (_nested("PW:", STRONG), 60),
+        (_nested("PW: ", STRONG), 60),
+        (_nested("PW:", "a1"), 60),
+        (_nested("PW: ", "a1"), 60),
+        (_nested("PW: ", "a1 PW"), 60),
+        # 1 つの候補の中に並ぶラベル
+        ("PW=" * 1000 + STRONG, 10),
+        ("PW=" * 3000 + STRONG, 30),
+    ],
+)
+def test_same_text_is_not_read_repeatedly(monkeypatch, text, limit):
+    count, read = 0, label._read
+
+    def counted(*args):
+        nonlocal count
+        count += 1
+        return read(*args)
+
+    monkeypatch.setattr(label, "_read", counted)
+    label.scan(text_unit(text), LABELS)
+    assert count <= limit
+
+
+def test_following_label_added_by_user():
+    """利用者が足した語は、値らしい文字列でも、後ろのラベルとして読む。"""
+    labels = replace(LABELS, password=LABELS.password | {"vault2code"})
+    unit = text_unit(f"資格情報: Vault2Code: {STRONG}")
+    assert [h.value for h in hits(unit, labels)] == [STRONG]
+    assert [unit.text[r.start : r.end] for r in label.scan(unit, labels)] == ["Vault2Code"]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize("template,word,conf,rule", CONTAINERS)
+def test_label_in_container(unit_of, where, template, word, conf, rule):
+    unit = unit_of(template.replace("{v}", STRONG), where)
+    others = _check_label(unit, word, conf, rule)
+    assert others and {r.reason for r in others} == {Reason.TEMPLATE}
+
+
+@pytest.mark.parametrize("length", [100, 4080, 4082, 4084, 4100, 9000])
+def test_label_after_long_value_in_container(length):
+    text = f'{{"credentials":{{"blob":"{"a" * length}","password":"{STRONG}"}}}}'
+    assert spans(text_unit(text)) == [(STRONG, "high", [PW])]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize(
+    "text,value,conf,rule",
+    [
+        # 値が、ラベルの語で始まる
+        ("初期パスワード Pass@1234", "Pass@1234", "medium", PW),
+        ("PW pass-1234", "pass-1234", "medium", PW),
+        ("PW Pass>1234", "Pass>1234", "medium", PW),
+        ("PW Password__", "Password__", "medium", PW),
+        ("PW Password**", "Password**", "medium", PW),
+        ("**PW** Password**", "Password**", "medium", PW),
+        ("PW Password** build2026", "Password**", "medium", PW),
+        ("PW: *Pass=xyz1", "*Pass=xyz1", "high", PW),
+        ("password: password", "password", "low", PW),
+        # 値が、ラベルの語で終わる
+        ("PW MySecret**", "MySecret**", "medium", PW),
+        (f"PW {STRONG}PW", f"{STRONG}PW", "medium", PW),
+        (f"PW: {STRONG}Password: メモ", f"{STRONG}Password:", "high", PW),
+        (f"PW: Test1Password → {STRONG}", "Test1Password", "high", PW),
+        (f"token: {STRONG}PW=", f"{STRONG}PW=", "high", SECRET),
+        (f"token: {STRONG}-pw= です", f"{STRONG}-pw=", "high", SECRET),
+        (f"token: {LETTERS}Pw= です", f"{LETTERS}Pw=", "high", SECRET),
+        (f"token: '{LETTERS}Pw=', 1", f"{LETTERS}Pw=", "high", SECRET),
+        (f"token: `{LETTERS}Pw=`.", f"{LETTERS}Pw=", "high", SECRET),
+        (f"token: **{LETTERS}Pw=**", f"{LETTERS}Pw=", "high", SECRET),
+        (f"token: {LETTERS}Pw= # 旧", f"{LETTERS}Pw=", "high", SECRET),
+        (f'token: "{LETTERS}Pw= # 旧"', f"{LETTERS}Pw=", "high", SECRET),
+        (f"token: **{LETTERS}Pw=**.", f"{LETTERS}Pw=", "high", SECRET),
+        (f'ID/PW: alice/"{LETTERS}Pw=" # 旧', f"{LETTERS}Pw=", "high", PW),
+        # 値の直後に、日本語のラベルが続く
+        (f"パスワード：{STRONG}暗証番号：****", STRONG, "high", PW),
+        # 値がラベルの語そのものか、ラベルの語で終わり、注記・コメント・次の項目が続く
+        ("初期パスワード：password ※変更期限：2026-12-25", "password", "low", PW),
+        ("PW: MySecret ※有効期限：2026-12-25", "MySecret", "high", PW),
+        ("PW MySecret** ※有効期限：2026-12-25", "MySecret**", "medium", PW),
+        ("PW: password :tada:", "password", "low", PW),
+        ('CLIENT_SECRET="Password" # 初期設定', "Password", "low", SECRET),
+        ("client_secret: password #temporary", "password", "low", SECRET),
+        ("client_secret: 'password - reset'", "password", "low", SECRET),
+        ("JWT_SECRET=password PORT=3000 node app.js", "password", "low", SECRET),
+        # 値が括弧を含む
+        (f'資格情報: (パスワード: "{BRACKET}")', BRACKET, "high", PW),
+        (f"資格情報: (password: {BRACKETS})", BRACKETS, "high", PW),
+        # 後ろのラベルの値としては短すぎるか、弱すぎる
+        ("PW: pass:w1", "pass:w1", "medium", PW),
+        ("PW: MyPw=sakura", "MyPw=sakura", "high", PW),
+        # 値が `=` で終わる
+        (f'{{"token":"Bearer {STRONG}=","id":1}}', f"{STRONG}=", "medium", SECRET),
+        (f"token: 「Bearer {STRONG}=」", f"{STRONG}=", "medium", SECRET),
+        # 区切り記号があれば、値らしくない語も値とみなす
+        ("認証情報: password=sakura", "sakura", "medium", PW),
+        ("認証情報: 'password=sakura'", "sakura", "medium", PW),
+        # 64 文字を超える値
+        (f"| Access Token Secret | {STRONG * 9} |", STRONG * 9, "high", SECRET),
+        # 前のラベルから値を採れていて、後ろのラベルに区切り記号が無い
+        ("PW: token abc12345", "token", "medium", PW),
+        # 包みが `password=` で終わる
+        ("資格情報: 'password=' # 旧", "password=", "high", SECRET),
+        # 記号を足した値
+        ("password = 'MyPass**=Winter26'", "MyPass**=Winter26", "high", PW),
+        ("PW: 'X7-Password):null'", "X7-Password):null", "high", PW),
+        # ID がラベルの語
+        (f"ID/PW token / {STRONG}", STRONG, "medium", PW),
+        (f'ID/PW: "token/pw={STRONG}"', STRONG, "high", PW),
+        # `--` で始まる値
+        ("PW --a$b1234", "--a$b1234", "medium", PW),
+        ("PW --Gg09.Z!23", "--Gg09.Z!23", "medium", PW),
+        ("PW --Gg09=Z!23", "--Gg09=Z!23", "medium", PW),
+        ('token "--Gg_zzZZ=="', "--Gg_zzZZ==", "medium", SECRET),
+        # 入れ物の中の、記号で始まる値
+        (f"credentials={{password=!{STRONG}}}", f"!{STRONG}", "high", PW),
+    ],
+)
+def test_label_word_in_value(unit_of, where, text, value, conf, rule):
+    at = text.rindex(value)
+    found = [(h.start, h.end, h.confidence, h.rule_ids) for h in hits(unit_of(text, where))]
+    assert found == [(at, at + len(value), conf, [rule])]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        # `{…}` がひな形
+        "PW: {token}",
+        "PASSWORD={PASSWORD} VERSION=1.2.3",
+        'f"password={password}:5432/db1x"',
+        "f'password={password:*>12}'",
+        "f'token: {token=}'",
+        "f'token: {token=!r}'",
+        "f'password={password=:>12}'",
+        "f'password={password: >16s}'",
+        'f"Token: {token:.10}..."',
+        "const credentials={password:process.env.APP_KEY};",
+        # コマンドの引数
+        '--password "password" --port=3306',
+        "docker login --password password --username alice registry.example.com",
+        "mysql --password --host=db1.example",
+        # 後ろのラベルの値が、値でないことがはっきりしている
+        "The access token secret is required",
+        "認証情報: password=null",
+        "認証情報: password=********",
+        "認証情報: password=${PASSWORD}",
+        "認証情報: password= ${PASSWORD}",
+        "認証情報: DB_PASSWORD=********",
+        "認証情報: DB_PASSWORD=${PASSWORD}",
+        "認証情報: token=https://example.com/get?x=1",
+        "認証情報: password=128文字まで",
+        '{"credentials":{"password":null}}',
+        'Credentials (password = os.getenv("DB_KEY"))',
+        # 後ろに続くのが、次の項目の代入か、コメント
+        "API_TOKEN=token PORT=3000 node app.js",
+        'API_TOKEN=token PORT="3000" node app.js',
+        "API_TOKEN=token #temporary",
+        "Access Token Secret #optional",
+        # 表の見出し
+        "| API Key | Secret | Description |",
+        "API Key\tSecret\tDescription",
+        # 空白だけで続く語が、識別子の一部
+        "PW user_token abc12345",
+        # 次の行の値を探すのは、ラベルの間が空白だけのとき
+        "credentials: token\nhost2026",
+        # 長すぎる
+        "credentials=token=" + "a1" * 3000,
+    ],
+)
+def test_no_value_after_following_label(unit_of, where, text):
+    assert hits(unit_of(text, where)) == []
+
+
+@pytest.mark.parametrize("note", ["パス変更メモ", "トークン管理メモ", "パスワード変更メモ"])
+def test_label_is_kept_when_following_word_is_not_label(note):
+    """後ろの語が説明の文の一部なら、前のラベルの結果を残す。"""
+    assert reasons(f"PW {note} {STRONG}")[0] is Reason.MENTION
+
+
+@pytest.mark.parametrize(
+    "text,reason",
+    [
+        ("資格情報: PW: 8文字以上", Reason.FOLLOWED),
+        ('資格情報: "PW: 8文字以上"', Reason.FOLLOWED),
+        ("資格情報: 「パスワード：変更済み」", Reason.MENTION),
+    ],
+)
+def test_only_following_label_is_counted(text, reason):
+    assert reasons(text) == [reason]
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("PW: pass:w1", [None]),
+        ('PW: "pass:w1"', [None]),
+        ('PW: "pass:w1 token: ****"', [None, Reason.MASKED]),
+        ('{"secret":"password","host":"db01"}', [None]),
+        # 後ろに続くのが値でなく、見出しの語
+        ("token: Secret - Description", [Reason.SECRET_SHORT]),
+        ("token: 'Secret - Description'", [Reason.SECRET_SHORT]),
+        # 値の候補の直後に続くラベルは、候補の一部ではない
+        (f"資格情報: abc暗証番号：{STRONG}", [Reason.TOO_SHORT, None]),
+    ],
+)
+def test_label_in_kept_value_is_not_counted(text, expected):
+    """前のラベルの結果を残すとき、値の中のラベルは数えず、値の後ろのラベルは数える。"""
+    assert reasons(text) == expected
 
 
 # ---------------------------------------------------------------------------

@@ -35,6 +35,7 @@ NEXTLINE_POSITIVES = [
     ("■パスワード：\n{v}", STRONG, "medium", NEXT),
     ("PW\n\n{v}", STRONG, "medium", NEXT),
     ("トークン\n```\n{v}\n```", STRONG, "medium", SECRET),
+    ("Access Token Secret\n{v}", STRONG, "medium", SECRET),
     ("ID/PW\nalice\n{v}", STRONG, "medium", NEXT),
     ("PW\n{v}", WEAK, "low", NEXT),
 ]
@@ -100,6 +101,11 @@ def test_proximity_negative(text):
         "PW\n$BUILD2026",
         "PW\n/srv/archive2026",
         "トークン\na2b3c4",
+        "PW Password**\nbuild2026",
+        "**PW** Password**\nbuild2026",
+        "credentials: token\nhost2026",
+        "credentials: token \nhost2026",
+        "credentials: `token`.\nhost2026",
     ],
 )
 def test_nextline_negative(text):

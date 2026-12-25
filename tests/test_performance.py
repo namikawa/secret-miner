@@ -380,6 +380,8 @@ def test_xlsx_streaming_memory_and_time(tmp_path):
         "ログイン情報 ID:alice PW: ",
         "PW ",
         "PW パスワード ",
+        '"credentials":{"token":{"password":"',
+        'PW:"pw: ',
         '認証 \\"password\\":\\"',
         "認証 DB_SECRET=arn:aws:secretsmanager:*:*:secret:app,PW=",
     ],
