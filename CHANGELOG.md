@@ -1,6 +1,6 @@
 # 変更履歴
 
-## [未リリース]
+## [1.2.0] - 2026-12-26
 
 ### 追加
 
@@ -50,6 +50,7 @@
 - 設定ファイル `secret-miner.toml`（検査の範囲と上限、出力、許可リスト、会議のパスコードの扱い、規則ファイル）
 - 終了コード（0・1・2）と `--fail-on`
 
+[1.2.0]: https://github.com/namikawa/secret-miner/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/namikawa/secret-miner/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/namikawa/secret-miner/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/namikawa/secret-miner/releases/tag/v1.0.0
