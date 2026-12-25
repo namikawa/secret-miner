@@ -11,6 +11,11 @@
 - `db.root_password` や `res.data.accessToken` のように、末尾の名前がパスワードやトークンを表すコードの式と、`var`・`local`・`module`・`data`・`each` で始まる Terraform の参照を、値とみなさずに除外する
 - AWS Secrets Manager の ARN（`arn:aws:secretsmanager:…:secret:<名前>`）の中では、ラベルを探さない。これまでは `secret` をラベルとみなし、後ろの名前を認証情報として出していた。`arn:aws` で始まる値は参照として除外し、ARN の中の並びは見落としの確認の対象にもしない
 
+### 修正
+
+- ラベルが 2 つ続く書き方（`Access Token Secret: <値>`、`パスワード Password: <値>`、`認証情報: password=<値>`、`"token": "Bearer <値>"`）と、1 行に書いた JSON などの入れ子（`{"credentials":{"password":"<値>"}}`）から値を拾う。これまでは、前のラベルが後ろのラベルと値をまとめて自分の値とみなし、見逃すか、範囲がずれていた。前の語も値かもしれない形（`PW: OldSecret → NewSecret1`、`資格情報: DB_PASSWORD: <値>`）では、どちらも出す
+- `--password --host=db1` のように、ラベルの後ろにコマンドの次の引数（小文字の名前）が続くとき、その引数を値とみなさない
+
 ## [1.1.0] - 2026-12-23
 
 ### 追加

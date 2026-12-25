@@ -142,6 +142,25 @@ def escaped_quote_end(norm: str, pos: int) -> int | None:
     return match.end() if match is not None else None
 
 
+def quoted_range(norm: str, pos: int) -> tuple[int, int] | None:
+    """pos から始まる引用符（バックスラッシュ付きを含む）の、中身の範囲。
+
+    引用符でないときと、MAX_VALUE 文字までに閉じが無いときは None。閉じは、直前のバックスラッシュの
+    数が開きと同じもの（`"a\\"b"` の中の `\\"` は閉じとみなさない）。
+    """
+    start = escaped_quote_end(norm, pos)
+    if start is None:
+        if pos >= len(norm) or norm[pos] not in _QUOTES:
+            return None
+        start = pos + 1
+    closing = norm[pos:start]
+    limit = start + MAX_VALUE + len(closing)
+    end = norm.find(closing, start, limit)
+    while end >= 0 and norm[end - 1] == "\\":
+        end = norm.find(closing, end + 1, limit)
+    return None if end < 0 else (skip_spaces(norm, start), end)
+
+
 @dataclass(frozen=True)
 class Extracted:
     """切り出しの結果。reason が None なら [start, end) が値。

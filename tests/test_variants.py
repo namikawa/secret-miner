@@ -1,8 +1,8 @@
 """変形の試験（12.2）。
 
-ラベルと値の正例（test_label の POSITIVES）、URL の正例と表の正例（test_url の
-POSITIVES と、下の TABLE_FORMS）のそれぞれに、次の変形を機械的にかけ、検出（値の区間・確度・
-規則の ID）が原形と変わらないことを確かめる。
+ラベルと値の正例（test_label の POSITIVES と、ラベルが続く形の FOLLOWING）、URL の正例と表の正例
+（test_url の POSITIVES と、下の TABLE_FORMS）のそれぞれに、次の変形を機械的にかけ、検出（値の
+区間・確度・規則の ID）が原形と変わらないことを確かめる。
 
 - 全角化: ASCII の英数字・記号と空白を、すべて全角にする（値も全角になる）
 - 直後に「です」: 値の直後に「です」を置く（英数字の値だけ）
@@ -30,6 +30,7 @@ from dataclasses import dataclass
 
 import pytest
 from fakes import DIGITS, LOWER, FakeFactory, fullwidth
+from test_label import CONTAINERS, FOLLOWING, FOLLOWING_QUOTED, STRONG
 from test_label import POSITIVES as LABEL_POSITIVES
 from test_url import POSITIVES as URL_POSITIVES
 from xlsx_builder import Sheet, write_book
@@ -388,7 +389,8 @@ def ratio_table(title: str, results: Results) -> str:
                 cells.append("-")
             else:
                 cells.append(f"{100 * sum(cell) // len(cell)}%（{sum(cell)}/{len(cell)}）")
-        lines.append(f"| {form} | " + " | ".join(cells) + " |")
+        name = form.replace("|", "\\|").replace("\n", "⏎")
+        lines.append(f"| {name} | " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
 
@@ -439,6 +441,12 @@ def test_label_variants(tmp_path):
                 detected(scan_doc(tmp_path, doc), [Expect(value, case.confidence, ids)])
             ]
     check_all("ラベルと値", results)
+
+
+def test_following_label_variants(tmp_path):
+    """ラベルが続く形の正例のすべての変形を検出する。"""
+    positives = [(form, STRONG, conf, rule) for form, _, conf, rule in FOLLOWING]
+    check_all("ラベルが続く形", _run_lines(tmp_path, _line_cases(positives, url=False)))
 
 
 def test_url_variants(tmp_path):
@@ -543,7 +551,7 @@ def test_phrase_length_out_of_bounds(tmp_path, label_word, length, boundary, whe
     assert _phrase_hits(tmp_path, text, where) == []
 
 
-# 構造と近接、直後の包み、JSON の文字列の中の JSON の正例は、
+# 構造と近接、直後の包み、包みや入れ物の中のラベル、JSON の文字列の中の JSON の正例は、
 # 文末や包みを追加すると条件が変わるので、指定の 6 変形だけを使う。
 def test_structure_variants(tmp_path):
     from test_label import ESCAPED_POSITIVES, IMMEDIATE_POSITIVES
@@ -559,6 +567,8 @@ def test_structure_variants(tmp_path):
         template.format(v=value) for template, value, _, _ in PAIR_POSITIVES
     ]
     positives = STRUCTURE_POSITIVES + IMMEDIATE_POSITIVES + ESCAPED_POSITIVES
+    quoted = FOLLOWING_QUOTED + CONTAINERS
+    positives += [(form, STRONG, conf, rule) for form, _, conf, rule in quoted]
     variants = [ORIGINAL, FULLWIDTH, NBSP_NAME, CRLF, CP932, IN_CSV, IN_XLSX]
     results: Results = {}
     for case in _line_cases(positives, url=False) + pair_cases:
@@ -578,4 +588,4 @@ def test_structure_variants(tmp_path):
             cell = row.setdefault(variant, [])
             assert isinstance(cell, list)
             cell.append(detected(found, [Expect(value, case.confidence, (case.rule_id,))]))
-    check_all("構造と近接・直後の包み・JSON の文字列の中の JSON", results)
+    check_all("構造と近接・直後の包み・包みや入れ物の中のラベル・JSON の文字列の中の JSON", results)

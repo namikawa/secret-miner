@@ -19,6 +19,10 @@
 - URL の中では働かない（URL の中の値は URL の検出器が扱う）。URL の直後に続く `<…>`（URL は `<` の
   手前で終わる）も、URL の中のひな形（`postgres://user:<password>@host/db`）とみなし、ラベルを探さない
 - AWS Secrets Manager の ARN（`arn:aws:secretsmanager:…:secret:<名前>`）の中でも、ラベルを探さない
+- 値の候補が別のラベルで始まるとき（`Access Token Secret: <値>`、`認証情報: password=<値>`）は、
+  後ろのラベルから読み直す。前のラベルから採れた値は、範囲を狭めるか、ラベルの語そのもののときの
+  ほかは消さず、両方を残す（ラベルの語を含むだけの値を失わないため）
+- 値が入れ物（JSON のオブジェクトなど）のときは、中のラベルを続けて探す
 
 ラベルが当たった箇所ごとに、値を採ったか、値が無かったか、どの理由で捨てたか（values.Reason）を
 返す（scan）。detect は、採った値の候補（Hit）だけを返す。
@@ -29,8 +33,9 @@ from __future__ import annotations
 import bisect
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
+from typing import NamedTuple
 
 from ..extract import (
     WRAPPERS,
@@ -42,6 +47,7 @@ from ..extract import (
     extract_phrase,
     extract_value,
     phrase_start,
+    quoted_range,
     skip_spaces,
     url_spans,
 )
@@ -49,6 +55,7 @@ from ..normalize import to_halfwidth, word_key
 from ..rules import Labels, Rule
 from ..sources import Unit, strip_header_note
 from ..values import (
+    DETECT_MAX,
     Reason,
     confidence,
     discard_reason,
@@ -90,6 +97,33 @@ _JOIN = "[ _\\-]?"  # 語の中の `_`・`-`（`api_key`・`api-key`・`API key`
 
 # 区切り記号（6.2）。`-` は前後に空白があるときだけ、`は` は日本語の「は」
 _SEP_RE = re.compile(r"->|=>|[:=→⇒>|]|…+|[・･]{2,8}|\.{3,8}|-(?=[ \t\u00a0])|は")
+# ラベルの直後の、飾りの閉じ
+_CLOSING_RE = re.compile(r"""\*\*|__|\\*["']|[`)\]」』】]""")
+# 後ろに値が続くことがはっきりしている区切り記号（空白・`|`・`-`・`は` などは含めない）。ラベルとの
+# 間には、飾りの閉じ（1 つ目のグループ）と空白だけを挟んでよい。空白の後ろの絵文字（`:tada:`）の
+# `:` は含めない。2 つ目のグループは矢印
+_ASSIGN_RE = re.compile(
+    rf"""((?:{_CLOSING_RE.pattern}){{0,4}})(?![ \t\u00a0]+:[a-z0-9_+-]+:)"""
+    r"""[ \t\u00a0]*(?:=>|[:=]|(->|[→⇒]))"""
+)
+_OPENERS = {closer: opener for opener, closer in WRAPPERS.items()}
+# 飾りの開きを、前のラベルからさかのぼって探す長さの上限
+_HEAD_MAX = 64
+# 値の候補の先頭の、飾りと包む記号
+_OPENING_RE = re.compile(r"(?:\*\*|__|\\*[\"']|[`(\[「『【]){0,4}")
+# ラベルの語を末尾に持つ識別子（`DB_PASSWORD`、`dbPassword`）の、ラベルの語より前の長さの上限
+_NAME_MAX = 128
+_NAME_RE = re.compile(rf"[A-Za-z0-9_.-]{{0,{_NAME_MAX}}}")
+# 続けて読み直すラベルの数の上限（`PW=PW=PW=…` のような入力で、候補を何度も切り出さないため）
+_FOLLOW_MAX = 8
+# 入れ物（JSON のオブジェクトなど）の始まり。`{` の直後が、引用符で囲んだキーか、区切り記号の続く
+# 名前のもの。名前のときは、書式の指定（`{password:>12}`、`{password=:>12}`）と見分けるため、
+# 区切り記号の前に空白があるか、`:` の後ろに空白・引用符・括弧が続くか、`=` の後ろが `:` でないもの
+_CONTAINER_RE = re.compile(
+    r"""(?:(?:\\*["']|[`(\[「『【])[ \t\u00a0]{0,8}){0,4}"""
+    r"""\{(?=\\*["']|[A-Za-z_][A-Za-z0-9_.-]{0,63}"""
+    r"""(?:[ \t\u00a0]{1,8}[:=]|:(?! [<>^]\d)[ \t\u00a0\\"'`{(\[「『【]|=(?!:)))"""
+)
 # `※` の注記の終わりにする区切り記号
 _NOTE_SEPS = ":=→⇒>"
 _NOTE_MAX = 15
@@ -101,6 +135,19 @@ _LINE_BREAKS = "\r\n\u2028\u2029"
 _BOLD_MARK_RE = re.compile(r"\*+|[\r\n\u2028\u2029]")
 _BOLD_TAIL_RE = re.compile(r"(?<!\*\*)\*\*:?$", re.ASCII)
 _SPACES = " \t\u00a0"
+# コマンドの引数（`--password --host=db1` の `--host=db1`）
+_OPTION_RE = re.compile(r"--[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*(?:=.*|[,.;:)]*)")
+# ラベルの語の後ろに続く、次の項目の代入（`API_TOKEN=token PORT=3000`）とコメント。`=` で終わる
+# Base64 と見分けるため、`=` の後ろに値が続くものだけ
+_NEXT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[\"']?[A-Za-z0-9_/$~]|#")
+# 捨てた理由のうち、値でないことがはっきりしているもの（短すぎるなど、決められないものは含めない）
+_NOT_VALUES = {
+    Reason.MASKED,
+    Reason.TEMPLATE,
+    Reason.DESCRIPTIVE,
+    Reason.NOT_VALUE,
+    Reason.IN_URL,
+}
 # ID の語を探す範囲（`ID/PW` の形）
 _ID_WINDOW = 40
 # URL の直後に続く `<…>` を、URL の中のひな形とみなす長さの上限
@@ -209,6 +256,15 @@ class LabelInfo:
     pas: bool  # 「パス」
 
 
+class Label(NamedTuple):
+    """当たったラベルの範囲と語。glued は、英数字にそのまま続く形（`DBPW`）か。"""
+
+    start: int
+    end: int
+    info: LabelInfo
+    glued: bool
+
+
 class Matcher:
     """語の一覧から作った、ラベルの照らし方。"""
 
@@ -258,6 +314,30 @@ class Matcher:
             return info
         return None
 
+    def label_at(self, norm: str, start: int, end: int) -> Label | None:
+        """当たった語 [start, end) をラベルとみなすなら、そのラベル。"""
+        info = self.info.get(canonical(norm[start:end]))
+        glued = _accept(norm, start, end, info) if info is not None else None
+        return None if info is None or glued is None else Label(start, end, info, glued)
+
+    def leading(self, norm: str, pos: int) -> Label | None:
+        """値の候補（pos から）の先頭のラベル。`DB_PASSWORD` のような識別子の、末尾の語も含める。
+
+        英数字にそのまま続く語は、識別子の全体が値らしければ（`Test1Password`）、値の一部とみなす。
+        """
+        pos = at = _OPENING_RE.match(norm, pos).end()
+        limit = _NAME_RE.match(norm, pos).end()
+        while (match := self.pattern.search(norm, at, limit + _NAME_MAX)) is not None:
+            # 識別子の直後の語（`<値>暗証番号：1234`）は、識別子の一部ではない
+            if match.start() > pos and match.start() >= limit:
+                break
+            label = self.label_at(norm, *match.span())
+            if label is not None:
+                value_like = label.glued and is_detect_like(norm[pos : label.end])
+                return None if value_like else label
+            at = match.start() + 1
+        return None
+
     def id_before(self, norm: str, start: int) -> bool:
         """ラベルの直前が `<ID の語>/` か（`ID/PW`、`ユーザー名／パスワード`）。"""
         j = start
@@ -279,6 +359,8 @@ class LabelResult:
     """ラベルが当たった箇所の結果。hit があれば値を採った。無ければ reason が理由。
 
     reason が Reason.NO_VALUE なら値が無かった。それ以外は、値を切り出したが捨てた理由。
+    value は切り出した値の候補（捨てたときも残す）で、value_pos は読み始めた位置（包みの開きを
+    含む）。spaced は、ラベルとの間が空白だけか。
     """
 
     start: int
@@ -286,6 +368,9 @@ class LabelResult:
     secret: bool
     hit: Hit | None = None
     reason: Reason | None = None
+    value: Extracted | None = None
+    value_pos: int = 0
+    spaced: bool = False
 
 
 def _note_end(norm: str, pos: int) -> int | None:
@@ -499,7 +584,7 @@ def _read(
         pos = skip_spaces(norm, pos + 2)
         bold_open = False
 
-    result = LabelResult(start, end, info.secret)
+    result = LabelResult(start, end, info.secret, spaced=kind == "space")
     if kind is None and end < n and _note_end(norm, end) is None:
         # 直後の包みは元の文字で選ぶ。日本語のラベルでは ASCII の包みも認める。
         opening = text[end]
@@ -523,6 +608,7 @@ def _read(
                     confidence(value, strong_separator=False, low_label=info.low),
                     [rule.id],
                 )
+                result.value, result.value_pos = Extracted(end + 1, close), end
                 return result, close + 1
     if kind is None or pos >= n or norm[pos] in _LINE_BREAKS:
         result.reason = Reason.NO_VALUE
@@ -530,8 +616,12 @@ def _read(
     # 値が ARN なら参照。`,` などで続く後ろのラベルを、ARN の終わりから探し直す
     after_arn = arn_end(norm, pos)
     if after_arn is not None:
-        result.reason = Reason.TEMPLATE
+        result.reason, result.value = Reason.TEMPLATE, Extracted(pos, after_arn)
         return result, after_arn
+    # 値が入れ物なら、全体を捨てずに、中のラベルを続けて探す
+    if _CONTAINER_RE.match(norm, pos):
+        result.reason, result.value = Reason.TEMPLATE, Extracted(pos, pos)
+        return result, end
 
     strong_separator = kind in ("symbol", "ha")
     particles = kind in ("ha", "space", "is")
@@ -551,6 +641,7 @@ def _read(
     )
     if bold_tail and bisect.bisect_right(bold_positions, bold_tail.start()) % 2 == 1:
         ext = Extracted(ext.start, bold_tail.start(), ext.reason)
+    result.value, result.value_pos = ext, pos
     # 日本語の候補は、空白や後ろのラベルを含みうるので、捨てたときはラベルの直後から探し直す
     next_pos = end if phrase and ext.reason is not None else max(end, ext.end)
     if ext.reason is not None:
@@ -569,8 +660,9 @@ def _read(
         conf = "low"
     else:
         reason = discard_reason(value, secret=info.secret, password=not info.secret)
-        if reason is None and kind in ("space", "is") and not is_detect_like(value):
-            reason = Reason.NOT_VALUE_LIKE
+        if reason is None and kind in ("space", "is"):
+            if _OPTION_RE.fullmatch(value) or not is_detect_like(value):
+                reason = Reason.NOT_VALUE_LIKE
         if reason is None and glued and not is_strong(value):
             reason = Reason.GLUED_WEAK
         if reason is not None:
@@ -580,6 +672,61 @@ def _read(
     rule = SECRET_RULE if info.secret else PASSWORD_RULE
     result.hit = Hit(unit, ext.start, ext.end, rule, conf, [rule.id])
     return result, next_pos
+
+
+def _assign(norm: str, result: LabelResult, label: Label) -> re.Match[str] | None:
+    """値の候補の先頭のラベルの直後に続く、はっきりした区切り記号。
+
+    飾りの閉じは、開きがあるものだけを読み飛ばす。無ければ値の一部とみなす（`PW: MyPass**=x1`）。
+    """
+    sep = _ASSIGN_RE.match(norm, label.end)
+    if sep is None:
+        return None
+    # 開きは、前のラベルより手前にもある（`"Twitter Access Token Secret": …`）
+    head = norm[max(result.start - _HEAD_MAX, 0) : label.start]
+    marks = _CLOSING_RE.findall(sep.group(1))
+    return sep if all(_OPENERS.get(mark, mark) in head for mark in marks) else None
+
+
+def _replaces(
+    norm: str, other: LabelResult, label: Label, sep: re.Match[str] | None, value: Extracted
+) -> bool:
+    """前のラベルから採れた値 value を、後ろのラベルから読んだ結果 other に置き換えてよいか。
+
+    other が、値か、明らかに値でないもの（短すぎるなど、決められないものは含めない）で、次のどちらか
+    のときに限る。範囲を狭めるだけ（`password=<値>`）か、value がラベルの語そのもの
+    （`password: <値>`。矢印は値の変更にも使うので除く）。
+    """
+    if sep is None or (other.hit is None and other.reason not in _NOT_VALUES):
+        return False
+    whole = label.start == _OPENING_RE.match(norm, value.start).end()
+    return sep.end() < value.end or (whole and sep.group(2) is None)
+
+
+def _word_only(norm: str, result: LabelResult, label: Label) -> bool:
+    """区切り記号の無い形（`Access Token Secret <値>`）で、候補がラベルの語だけか。
+
+    パスワード系のラベルから値を採れたときは、ラベルの語が値そのもの（`PW: password`）とみなす。
+    """
+    if label.start != result.value.start or (result.hit is not None and not result.secret):
+        return False
+    end, _ = _skip_decorations(norm, label.end, None)
+    at = skip_spaces(norm, end)
+    if at >= len(norm) or norm[at] in _LINE_BREAKS:
+        # 前のラベルとの間も空白だけなら、次の行の値を読めるように、後ろのラベルとみなす
+        return result.spaced
+    if _NEXT_RE.match(norm, at):
+        return False
+    # 語がそのまま続くなら（`PW トークン管理メモ`）、ラベルではない
+    return at > end or _SEP_RE.match(norm, at) is not None
+
+
+def _is_word(norm: str, result: LabelResult) -> bool:
+    """採れたのが、値らしくない語か（`| API Key | Secret | Description |` の `Description`）。"""
+    if result.hit is None:
+        return False
+    start, end = result.value.start, result.value.end
+    return not is_detect_like(norm[start : min(end, start + DETECT_MAX)])
 
 
 def scan(unit: Unit, labels: Labels) -> list[LabelResult]:
@@ -597,6 +744,60 @@ def scan(unit: Unit, labels: Labels) -> list[LabelResult]:
     arn_starts = [s for s, _ in arns]
     bold_positions = _bold_transitions(norm)
     results: list[LabelResult] = []
+
+    def read(label: Label) -> tuple[LabelResult | None, int]:
+        start, end, info, glued = label
+        return _read(unit, matcher, info, glued, start, end, urls, url_starts, bold_positions)
+
+    def within(start: int, limit: int) -> list[LabelResult]:
+        """[start, limit) だけを切り出して読んだ結果。"""
+        part = scan(Unit(unit.text[start:limit], unit.path, unit.kind), labels)
+        for result in part:
+            result.start, result.end = result.start + start, result.end + start
+            if (value := result.value) is not None:
+                result.value = replace(value, start=value.start + start, end=value.end + start)
+            if (hit := result.hit) is not None:
+                result.hit = replace(hit, unit=unit, start=hit.start + start, end=hit.end + start)
+        return part
+
+    def follow(result: LabelResult, next_pos: int) -> tuple[list[LabelResult], int]:
+        """値の候補が別のラベルで始まるなら、後ろのラベルから読み直す。
+
+        前のラベルから採れた値は、_replaces の形のほかは消さない。後ろからも採れれば、両方を残す。
+        """
+        for _ in range(_FOLLOW_MAX):
+            value = result.value
+            label = matcher.leading(norm, value.start) if value is not None else None
+            if label is None:
+                break
+            sep = _assign(norm, result, label)
+            if sep is None and not _word_only(norm, result, label):
+                break
+            # 候補が引用符の中なら、その中だけで読む（`"password: <値>","host":…` の、閉じまで）。
+            # 区切りが閉じより後ろなら、引用符は飾りなので、外側から読む
+            quoted = quoted_range(norm, result.value_pos)
+            after = sep.end() if sep is not None else label.end
+            if quoted is not None and quoted[0] == value.start and after <= quoted[1]:
+                part, rest = within(*quoted), max(quoted[1], next_pos)
+                if not part:
+                    break
+                keep = result.hit is not None and not _replaces(norm, part[0], label, sep, value)
+                if sep is None and _is_word(norm, part[0]):
+                    part, keep = part[1:], True
+                if part and part[-1].reason is Reason.NO_VALUE:
+                    # 最後のラベルの値は、引用符の外にあるかもしれない
+                    rest = part.pop().start
+                if keep:
+                    part = [result, *(r for r in part if r.hit is not None or r.start >= next_pos)]
+                return part, rest
+            other, other_pos = read(label)
+            if other is None or (sep is None and _is_word(norm, other)):
+                break
+            if result.hit is not None and not _replaces(norm, other, label, sep, value):
+                return [result], next_pos if other.hit is None else label.start
+            result, next_pos = other, other_pos
+        return [result], next_pos
+
     pos = 0
     while pos < n:
         match = matcher.pattern.search(norm, pos)
@@ -611,19 +812,13 @@ def scan(unit: Unit, labels: Labels) -> list[LabelResult]:
         if url_end is not None:
             pos = url_end
             continue
-        info = matcher.info.get(canonical(match.group()))
-        glued = _accept(norm, start, end, info) if info is not None else None
-        if info is None or glued is None:
-            pos = start + 1
-            continue
-        result, next_pos = _read(
-            unit, matcher, info, glued, start, end, urls, url_starts, bold_positions
-        )
+        label = matcher.label_at(norm, start, end)
+        result, next_pos = read(label) if label is not None else (None, 0)
         if result is None:
             pos = start + 1
             continue
-        results.append(result)
-        pos = next_pos
+        found, pos = follow(result, next_pos)
+        results += found
     return results
 
 
