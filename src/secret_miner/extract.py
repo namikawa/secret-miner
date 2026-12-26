@@ -10,9 +10,12 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from .values import MAX_VALUE, Reason, is_masked, value_words
+
+_LINE_BREAKS = "\r\n\u2028\u2029"
 
 # ---------------------------------------------------------------------------
 # URL の範囲（6.4）
@@ -100,6 +103,48 @@ def arn_end(norm: str, pos: int) -> int | None:
 
 
 # ---------------------------------------------------------------------------
+# 引用符で囲んだ文字列の範囲（6.3）
+
+# 引用符（前のバックスラッシュを含む）か、改行
+_MARK_RE = re.compile(r"(?P<mark>(?<!\\)\\{0,64}[\"'`])(?P<double>(?P=mark))?|[\r\n\u2028\u2029]")
+_BEFORE_OPEN = " \t\u00a0:,;=([{<>|+"
+_AFTER_CLOSE = ",;)]}"
+_NOT_AFTER_OPEN = _AFTER_CLOSE + ": \t\u00a0"
+
+
+def quoted_spans(norm: str, pos: int) -> Iterator[tuple[int, int]]:
+    """pos から行末までの、引用符で囲んだ文字列の中身の範囲を、閉じの位置の順に返す。
+
+    開きは、行頭・空白・区切り（`:,;=([{<>|+`）の後ろにあり、直後が空白・`:`・`,;)]}` でない
+    引用符。同じ印がまだ開いていなければ、日本語などの ASCII でない文字の後ろでもよい。
+    閉じは、開きと同じ引用符（前に付くバックスラッシュの数も同じ）で、直後が `,;)]}`・空白・
+    ASCII でない文字・行末のもの。直後が `:` の引用符（キー）は囲みに含めない。
+    CSV や SQL のように同じ引用符を 2 つ重ねた形と、`it's` のように語や値の途中にある引用符は、
+    開きとも閉じともみなさない。
+    """
+    opened: dict[str, int] = {}
+    for match in _MARK_RE.finditer(norm, pos):
+        mark = match["mark"]
+        if mark is None:
+            return
+        if match["double"]:
+            continue
+        start, end = match.span()
+        before, after = norm[start - 1 : start] or " ", norm[end : end + 1] or " "
+        at = opened.pop(mark, None)
+        if at is not None and (after in _AFTER_CLOSE or not "!" <= after <= "~"):
+            yield at, start
+        elif after not in _NOT_AFTER_OPEN and (
+            before in _BEFORE_OPEN
+            or before in _LINE_BREAKS
+            or (at is None and not before.isascii())
+        ):
+            opened[mark] = end
+        elif at is not None and after != ":":
+            opened[mark] = at
+
+
+# ---------------------------------------------------------------------------
 # 値の切り出し（6.3）
 
 # 値を包む記号と、その閉じの記号
@@ -132,7 +177,6 @@ def _run_re(excluded: str) -> re.Pattern[str]:
 _RUN_RE = _run_re("")
 _WRAPPED_RUN_RE = {closer: _run_re(closer) for closer in {*WRAPPERS.values(), "*"}}
 _SPACES_RE = re.compile(r"[ \t\u00a0]{0,64}")
-_LINE_BREAKS = "\r\n\u2028\u2029"
 _ESCAPED_QUOTE_RE = re.compile(r"\\{1,4096}[\"']")
 
 
@@ -215,7 +259,9 @@ def _followed(norm: str, end: int, particles: bool) -> bool:
     return False
 
 
-def extract_value(norm: str, text: str, pos: int, *, particles: bool) -> Extracted:
+def extract_value(
+    norm: str, text: str, pos: int, *, particles: bool, limit: int | None = None
+) -> Extracted:
     """pos から始まる値を切り出す（6.3 の 1〜6）。
 
     1. 値を包む記号（「」、『』、引用符、バッククォート、`**`、括弧、【】）を外す。
@@ -223,12 +269,13 @@ def extract_value(norm: str, text: str, pos: int, *, particles: bool) -> Extract
        包みとし、値のエスケープは戻さない
     2. 包みを外した先頭が日本語の文字なら、値は無いとする（MENTION）。伏せ字の記号（`●` など）
        なら、伏せ字とする（MASKED）
-    3. 空白でない ASCII の文字の並びを値とし、日本語の文字か空白で切る
+    3. 空白でない ASCII の文字の並びを値とし、日本語の文字か空白で切る。
+       limit があれば、その位置（6.3 の 3 の閉じの引用符）の手前でも切る。
     4. 末尾の、元のデータで全角だった記号と、対応の取れない閉じ括弧・引用符を除く
     5. `key=value` が続く形では、`&`、`;`、`<` で切る
     6. 単位の語が続けば捨てる。particles が真（区切りが「は」か空白）なら、助詞などが続いても捨てる
     """
-    n = len(norm)
+    n = len(norm) if limit is None else limit
     if pos >= n or norm[pos] in _LINE_BREAKS:
         return Extracted(pos, pos, Reason.NO_VALUE)
     start = pos
@@ -263,7 +310,7 @@ def extract_value(norm: str, text: str, pos: int, *, particles: bool) -> Extract
         run_re = _RUN_RE
     else:
         run_re = _WRAPPED_RUN_RE["*" if closer == "**" else closer]
-    match = run_re.match(norm, start)
+    match = run_re.match(norm, start, n)
     if match is None:
         # 先頭が `key=value` の切れ目（`&x=` など）
         return Extracted(start, start, Reason.NO_VALUE)
@@ -293,25 +340,29 @@ def extract_value(norm: str, text: str, pos: int, *, particles: bool) -> Extract
     return Extracted(start, end, closed_wrapper=closed_wrapper)
 
 
-def extract_after_id(norm: str, text: str, pos: int, *, particles: bool) -> Extracted:
+def extract_after_id(
+    norm: str, text: str, pos: int, *, particles: bool, limit: int | None = None
+) -> Extracted:
     """`ID/PW：<ID>/<値>` の形で、ID の後ろの値を切り出す。
 
     最初の並びに `/` があれば、その後ろ（空白を挟んでよい）を値とする。無ければ、空白（と `/`）を
     挟んだ次の並びを値とする。次の並びが無ければ、値は無いとする（最初の並びは ID なので、
     値にしない）。
     """
-    match = _RUN_RE.match(norm, pos)
+    n = len(norm) if limit is None else limit
+    match = _RUN_RE.match(norm, pos, n)
     if match is None:
-        return extract_value(norm, text, pos, particles=particles)
+        return extract_value(norm, text, pos, particles=particles, limit=n)
     slash = norm.find("/", pos, match.end())
     if slash >= 0:
-        return extract_value(norm, text, skip_spaces(norm, slash + 1), particles=particles)
+        at = skip_spaces(norm, slash + 1)
+        return extract_value(norm, text, at, particles=particles, limit=n)
     at = skip_spaces(norm, match.end())
-    if at < len(norm) and norm[at] == "/":
+    if at < n and norm[at] == "/":
         at = skip_spaces(norm, at + 1)
     elif at == match.end():
         return Extracted(pos, match.end(), Reason.NO_VALUE)
-    return extract_value(norm, text, at, particles=particles)
+    return extract_value(norm, text, at, particles=particles, limit=n)
 
 
 def phrase_start(norm: str, pos: int) -> int:
@@ -323,23 +374,23 @@ def phrase_start(norm: str, pos: int) -> int:
     return pos
 
 
-def extract_phrase(norm: str, pos: int) -> Extracted:
+def extract_phrase(norm: str, pos: int, *, limit: int | None = None) -> Extracted:
     """「合言葉」などに続く日本語の値を切り出す（6.7）。
 
     区切りの後ろから、行末・句点・閉じ括弧までを値とする。包む記号（「」、『』、【】、括弧、
     引用符、バッククォート、`**`）で包んだ値は、包みを外して中身を値とする。2〜20 文字で、
     言及を示す語（別途、後ほど、送り など）を含まないときだけ値とする。
     """
-    n = len(norm)
+    n = len(norm) if limit is None else limit
     start = phrase_start(norm, pos)
     closer = None
     if start != pos:
         closer = "**" if norm.startswith("**", pos) else WRAPPERS[norm[pos]]
         start = skip_spaces(norm, start)
-    limit = min(n, start + 64)
+    stop = min(n, start + 64)
     stops = "。)]】」』" + _LINE_BREAKS
     end = start
-    while end < limit and norm[end] not in stops:
+    while end < stop and norm[end] not in stops:
         if closer is not None and norm.startswith(closer, end):
             break
         end += 1

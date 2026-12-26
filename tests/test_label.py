@@ -861,6 +861,148 @@ CONTAINERS = [
     ("credentials={password={v}}", "password", "high", PW),
 ]
 
+QUOTED_LABELS = [
+    ('{"note":"PW {v}","host":"db01"}', STRONG, "medium", PW),
+    ('{"note":"PW: {v}","host":"db01"}', STRONG, "high", PW),
+    ('{"note":"PWは{v}","host":"db01"}', STRONG, "high", PW),
+    ('{"note":"PW is {v}","host":"db01"}', STRONG, "medium", PW),
+    ('{"note":"ID/PW: alice/{v}","host":"db01"}', STRONG, "high", PW),
+    ('{"note":"ID/PW: alice {v}","host":"db01"}', STRONG, "high", PW),
+    ('{"note":"合言葉：{v}","host":"db01"}', PHRASE, "low", PW),
+    ('headers.set("Authorization", "Bearer {v}");', STRONG, "medium", SECRET),
+    ('{"msg":"Token refreshed","access_token":"{v}"}', F.mixed(40), "high", SECRET),
+    ('{"Token type":"Bearer","access_token":"{v}"}', F.mixed(40), "high", SECRET),
+    (r'{"m":"{\"note\":\"PW {v}\",\"host\":\"db01\"}"}', STRONG, "medium", PW),
+    ("""書き方'注記 it's "db01" PW {v}';""", STRONG, "medium", PW),
+    ("`PW {v}`,`host=db01`", STRONG, "medium", PW),
+    ('{"note":"PW\t{v}","host":"db01"}', STRONG, "high", PW),
+    ('"PW {v}",memo', STRONG, "medium", PW),
+    ('f("PW {v}"),x', STRONG, "medium", PW),
+    ('{"note":"PW {v}"},{"id":1}', STRONG, "medium", PW),
+    ('["PW {v}"],["x"]', STRONG, "medium", PW),
+]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize("template,value,conf,rule_id", QUOTED_LABELS)
+def test_label_and_value_in_quote(unit_of, where, template, value, conf, rule_id):
+    text = template.replace("{v}", value)
+    unit = unit_of(text, where)
+    start = text.index(value)
+    found = [(h.start, h.end, h.confidence, h.rule_ids) for h in label.detect(unit, LABELS)]
+    assert found == [(start, start + len(value), conf, [rule_id])]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        f"PW {STRONG}",
+        f"PW: {LETTERS}",
+        f"PW {LETTERS}",
+        "PW db.ini",
+        "PW ********",
+        "PW ●●●●●●",
+        "PW ${X}",
+        pytest.param(f'合言葉：{PHRASE[:3]}"a{PHRASE[3:]}', id="already-open"),
+    ],
+)
+def test_quoted_label_matches_content_alone(content):
+    prefix = '{"note":"'
+    wrapped = text_unit(prefix + content + '","host":"db01"}')
+    standalone = label.detect(text_unit(content), LABELS)
+    found = label.detect(wrapped, LABELS)
+    assert [(h.start - len(prefix), h.end - len(prefix), h.confidence) for h in found] == [
+        (h.start, h.end, h.confidence) for h in standalone
+    ]
+
+
+@pytest.mark.parametrize(
+    "head,reason",
+    [
+        ('"msg":"Token refreshed"', Reason.NOT_VALUE_LIKE),
+        ('"msg":"PW ********"', Reason.MASKED),
+        ('"msg":"PW ${X}"', Reason.TEMPLATE),
+        ('"Token type":"Bearer"', Reason.NOT_VALUE_LIKE),
+        ('"Password is type":"numeric"', Reason.NOT_VALUE_LIKE),
+    ],
+)
+def test_label_after_rejected_candidate_in_json(head, reason):
+    value = FakeFactory(33).mixed(40)
+    text = f'{{{head},"access_token":"{value}"}}'
+    first, *rest, last = label.scan(text_unit(text), LABELS)
+    assert first.reason is reason
+    assert all(r.hit is None for r in rest)
+    assert last.hit is not None
+    assert (last.hit.value, last.hit.start, last.hit.confidence, last.hit.rule_ids) == (
+        value,
+        text.index(value),
+        "high",
+        [SECRET],
+    )
+
+
+@pytest.mark.parametrize(
+    "template,value",
+    [
+        ("PW {v}", STRONG[:4] + '"' + STRONG[4:]),
+        ('"PW {v}",memo', STRONG[:4] + '"' + STRONG[4:]),
+        ("PW {v}", STRONG[:4] + '",' + STRONG[4:]),
+        ('{"note":"PW {v}","host":"db01"}', STRONG[:4] + r"\"" + STRONG[4:]),
+        ('"PW {v}",memo', STRONG[:4] + '""' + STRONG[4:]),
+        ('"PW {v}",memo', STRONG[:4] + '"",' + STRONG[4:]),
+        ('{"note":"PW {v}","host":"db01"}', STRONG[:4] + r"\"," + STRONG[4:]),
+        ('{"note":"PW {v}","host":"db01"}', "it's" + STRONG),
+        ('"PW {v}"です', STRONG[:4] + '"' + STRONG[4:]),
+        ('"PW {v}" memo', STRONG[:4] + '"' + STRONG[4:]),
+        ('"PW {v}"', STRONG[:4] + '"' + STRONG[4:]),
+        ('"PW {v}"\n', STRONG[:4] + '"' + STRONG[4:]),
+        ('{"note":"PW {v}","host":"db01"}', "k='a',m='b'," + STRONG),
+    ],
+    ids=[
+        "bare",
+        "inside",
+        "bare-comma",
+        "escaped",
+        "doubled",
+        "doubled-comma",
+        "escaped-comma",
+        "apostrophe",
+        "before-japanese",
+        "before-space",
+        "end-of-text",
+        "before-newline",
+        "nested-quotes",
+    ],
+)
+def test_quote_inside_label_value(template, value):
+    text = template.replace("{v}", value)
+    (hit,) = label.detect(text_unit(text), LABELS)
+    assert (hit.start, hit.end, hit.confidence, hit.rule_ids) == (
+        text.index(value),
+        text.index(value) + len(value),
+        "medium",
+        [PW],
+    )
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ['x"注記 ', '" 注記 ', '":注記 ', '",注記 ', '"注記\n'],
+    ids=["word", "space", "colon", "comma", "line-break"],
+)
+def test_unpaired_quote_does_not_bound_label_value(prefix):
+    value = STRONG + '",memo'
+    assert label_values(prefix + "PW " + value) == [value]
+
+
+def test_quotes_restart_on_the_next_line():
+    assert label_values(f'"説明\n"PW {STRONG}",memo') == [STRONG]
+
+
+def test_label_in_json_key_keeps_value_outside_key():
+    assert label_values(f'{{"Password 1":"{STRONG}"}}') == [f'1":"{STRONG}']
+    assert label_values(f'{{"Password 1": "{STRONG}"}}') == []
+
 
 def _check_label(unit: Unit, word: str, conf: str, rule: str) -> list[label.LabelResult]:
     """値の区間・確度・規則の ID と、値を持つラベルを確かめ、ほかのラベルの結果を返す。"""
