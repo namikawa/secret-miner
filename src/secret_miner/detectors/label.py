@@ -4,7 +4,8 @@
 
 - ラベルの語は、語の一覧（Labels）のパスワード系とシークレット系の語から作る。長音の異体、
   半角カナの形、字の間の空白（`Ｐ　Ｗ`）、`_`・`-`・空白でつないだ語の書き分け
-  （`api_key`・`api-key`・`API キー`）を同じ語として照らす
+  （`api_key`・`api-key`・`API キー`）を同じ語として照らす。空白をまたぐ語がラベルとみなせなければ、
+  最後の空白の手前までの語でも読み、読めた値を足す（`PW d3…`）
 - 英字のラベルは、前後が英字でないときだけラベルとみなす（`PWA`、`passport`、`bypass` を除く）。
   英字の後ろに大文字で始まるラベルが付いた形（`DBPW:`、`dbPassword:`）は、区切り記号があり値が
   強いときだけ拾う。`_`・`-`・`.` でつないだ識別子の
@@ -109,6 +110,8 @@ _ASSIGN_RE = re.compile(
     r"""[ \t\u00a0]*(?:=>|[:=]|(->|[→⇒]))"""
 )
 _OPENERS = {closer: opener for opener, closer in WRAPPERS.items()}
+# 項目の区切りになる記号・括弧・引用符を含まない値
+_SINGLE_RE = re.compile(r"[^:=,;/|>()\[\]{}\"'`]+")
 # 飾りの開きを、前のラベルからさかのぼって探す長さの上限
 _HEAD_MAX = 64
 # 値の候補の先頭の、飾りと包む記号
@@ -783,6 +786,20 @@ def scan(unit: Unit, labels: Labels) -> list[LabelResult]:
             unit, matcher, info, glued, start, end, urls, url_starts, bold_positions, quotes
         )
 
+    def read_shorter(start: int, end: int) -> LabelResult | None:
+        """ラベルとみなせなかった語 [start, end) を、最後の空白の手前までで読む（`PW d3…`）。
+
+        空白の後ろは、続く値の先頭かもしれない。後ろの項目まで続くことがあるので、区切りの記号・
+        括弧・引用符を含む値は採らない。
+        """
+        gap = max(norm.rfind(c, start, end) for c in _SPACES)
+        label = matcher.label_at(norm, start, gap) if gap > start else None
+        result = read(label)[0] if label is not None else None
+        hit = result.hit if result is not None else None
+        if hit is None or not _SINGLE_RE.fullmatch(norm, hit.start, hit.end):
+            return None
+        return result
+
     def within(start: int, limit: int) -> list[LabelResult]:
         """[start, limit) だけを切り出して読んだ結果。"""
         part = scan(Unit(unit.text[start:limit], unit.path, unit.kind), labels)
@@ -849,6 +866,8 @@ def scan(unit: Unit, labels: Labels) -> list[LabelResult]:
         label = matcher.label_at(norm, start, end)
         result, next_pos = read(label) if label is not None else (None, 0)
         if result is None:
+            if (shorter := read_shorter(start, end)) is not None:
+                results.append(shorter)
             pos = start + 1
             continue
         found, pos = follow(result, next_pos)

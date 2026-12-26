@@ -26,6 +26,7 @@ F = FakeFactory(seed=61)
 S1, S2, S3, S4 = F.mixed(12), F.mixed(13), F.mixed(14), F.mixed(15)
 WEAK = F.mixed(6, (LOWER, DIGITS))
 PW, SECRET = "table-password", "table-secret"
+WRAPPED_VALUES = [S1[:2] + "<cd" + S1[2:], S1[:2] + r"\"" + S1[2:]]
 
 
 def write_table(path, rows, delimiter=","):
@@ -83,6 +84,13 @@ def test_columns(tmp_path, name, delimiter):
         (3, 3, WEAK, "low", [PW]),
         (3, 4, "changeme", "low", [PW]),
     ]
+
+
+@pytest.mark.parametrize("value", WRAPPED_VALUES, ids=["less-than", "escaped-quote"])
+def test_column_keeps_wrapped_value(tmp_path, value):
+    path = tmp_path / "a.csv"
+    write_table(path, [["ID", "PW"], ["alice", f'"{value}"']])
+    assert rows_of(scan_table(path)) == [(2, 2, value, "medium", [PW])]
 
 
 @pytest.mark.parametrize(

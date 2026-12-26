@@ -572,6 +572,31 @@ def test_dense_quoted_labels_scale_linearly():
     assert large <= small * RATIO_LIMIT, (small, large)
 
 
+@pytest.mark.parametrize(
+    "original, variant",
+    [
+        pytest.param("PW:(a<b);", "PW:(a<b;", id="unclosed"),
+        pytest.param('{"PW":"AB12<cd34"},', r"{\"PW\":\"AB12<cd34\"},", id="escaped-json"),
+        pytest.param('PW:"' + "x" * 3000 + " ", 'PW:"' + "\\" * 3000 + "x ", id="backslashes"),
+    ],
+)
+def test_wrapped_value_closing_search_time(original, variant):
+    def measure(piece):
+        length = 200_000
+        unit = Unit((piece * (length // len(piece) + 1))[:length], "log.txt", "text")
+        best = float("inf")
+        for _ in range(3):
+            started = time.process_time()
+            label.scan(unit, LABELS)
+            best = min(best, time.process_time() - started)
+        return best
+
+    original_time = measure(original)
+    variant_time = measure(variant)
+    print(f"閉じを探す所要時間: {original_time:.4f} 秒 → {variant_time:.4f} 秒")
+    assert variant_time <= 3 * original_time, (original_time, variant_time)
+
+
 def test_sparse_quoted_labels_do_not_keep_all_quotes():
     import tracemalloc
 
