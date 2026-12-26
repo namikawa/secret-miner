@@ -439,7 +439,7 @@ def test_value_closing_quote_limit(size, template):
             "proximity-password",
         ),
         (
-            '{{"key":"Authorization","value":"Bearer {v}", "type":"text"}}',
+            '{{"key":"Authorization","value":"Bearer {v}"/* memo */}}',
             VALUE,
             "medium",
             SECRET,
@@ -480,13 +480,13 @@ def test_equal_known_value():
 
 def test_nested_pair_and_label_are_both_kept_for_masking():
     pair_value = KNOWN.value + "=="
-    text = f'{{"key":"Authorization","value":"Bearer {pair_value}", "type":"text"}}'
+    text = f'{{"key":"Authorization","value":"Bearer {pair_value}"/* memo */}}'
     mask_only = []
     (hit,) = merge_hits(detect(text, mask_only_hits=mask_only))
     assert (hit.value, hit.rule_ids) == (KNOWN.value, [KNOWN.rule_id])
     assert {candidate.rule.id: candidate.value for candidate in mask_only} == {
         SECRET: pair_value,
-        "label-secret": pair_value + '",',
+        "label-secret": pair_value + '"/*',
     }
 
 

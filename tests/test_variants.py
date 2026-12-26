@@ -30,7 +30,7 @@ from dataclasses import dataclass
 
 import pytest
 from fakes import DIGITS, LOWER, FakeFactory, fullwidth
-from test_label import CONTAINERS, FOLLOWING, FOLLOWING_QUOTED, STRONG
+from test_label import CONTAINERS, FOLLOWING, FOLLOWING_QUOTED, QUOTED_LABELS, STRONG
 from test_label import POSITIVES as LABEL_POSITIVES
 from test_url import POSITIVES as URL_POSITIVES
 from xlsx_builder import Sheet, write_book
@@ -566,7 +566,7 @@ def test_structure_variants(tmp_path):
     assert [case.line for case in pair_cases] == [
         template.format(v=value) for template, value, _, _ in PAIR_POSITIVES
     ]
-    positives = STRUCTURE_POSITIVES + IMMEDIATE_POSITIVES + ESCAPED_POSITIVES
+    positives = STRUCTURE_POSITIVES + IMMEDIATE_POSITIVES + ESCAPED_POSITIVES + QUOTED_LABELS
     quoted = FOLLOWING_QUOTED + CONTAINERS
     positives += [(form, STRONG, conf, rule) for form, _, conf, rule in quoted]
     variants = [ORIGINAL, FULLWIDTH, NBSP_NAME, CRLF, CP932, IN_CSV, IN_XLSX]

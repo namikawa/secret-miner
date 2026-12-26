@@ -16,6 +16,7 @@
   `<PW>`）は、閉じ括弧を区切りとみなす
 - ラベルの直後の包みの中にある値も拾う。JSON の文字列の中の JSON では、引用符の前の
   バックスラッシュも飾り・包みに含め、値のエスケープを戻さずに採る
+- ラベルと値が同じ引用符の中にあるときは、閉じの引用符で値を切る
 - URL の中では働かない（URL の中の値は URL の検出器が扱う）。URL の直後に続く `<…>`（URL は `<` の
   手前で終わる）も、URL の中のひな形（`postgres://user:<password>@host/db`）とみなし、ラベルを探さない
 - AWS Secrets Manager の ARN（`arn:aws:secretsmanager:…:secret:<名前>`）の中でも、ラベルを探さない
@@ -48,6 +49,7 @@ from ..extract import (
     extract_value,
     phrase_start,
     quoted_range,
+    quoted_spans,
     skip_spaces,
     url_spans,
 )
@@ -148,6 +150,8 @@ _NOT_VALUES = {
     Reason.NOT_VALUE,
     Reason.IN_URL,
 }
+# 値の後ろに続く、引用符で囲んだ文字列をいくつまで見るか
+_QUOTED_MAX = 8
 # ID の語を探す範囲（`ID/PW` の形）
 _ID_WINDOW = 40
 # URL の直後に続く `<…>` を、URL の中のひな形とみなす長さの上限
@@ -473,6 +477,28 @@ def _url_end_at(urls: list[tuple[int, int]], starts: list[int], pos: int) -> int
     return None
 
 
+class _Quotes:
+    """ラベルと値を囲む引用符を、ラベルのある行だけ、前から順に調べる。"""
+
+    def __init__(self, norm: str) -> None:
+        self.norm = norm
+        self.checked = 0
+        self.rest = quoted_spans(norm, 0)
+        self.ahead: list[tuple[int, int]] = []
+
+    def end(self, start: int, pos: int) -> int | None:
+        """ラベル（start から）と値（pos から）の両方を囲む引用符の、閉じの位置。"""
+        line = max(self.norm.rfind(c, self.checked, start) for c in _LINE_BREAKS) + 1
+        if line > 0:
+            self.rest, self.ahead = quoted_spans(self.norm, line), []
+        self.checked = start
+        self.ahead = [span for span in self.ahead if span[1] > start]
+        while len(self.ahead) < _QUOTED_MAX and (span := next(self.rest, None)) is not None:
+            if span[1] > start:
+                self.ahead.append(span)
+        return next((e for s, e in self.ahead if s <= start and e > pos), None)
+
+
 def _url_templates(norm: str, urls: list[tuple[int, int]]) -> list[tuple[int, int]]:
     """URL の直後に続く `<…>` の範囲（`https://user:<password>@host` の `<password>`）。
 
@@ -534,6 +560,7 @@ def _read(
     urls: list[tuple[int, int]],
     url_starts: list[int],
     bold_positions: list[int],
+    quotes: _Quotes,
 ) -> tuple[LabelResult | None, int]:
     """ラベルの後ろの区切りと値を読む。
 
@@ -625,14 +652,15 @@ def _read(
 
     strong_separator = kind in ("symbol", "ha")
     particles = kind in ("ha", "space", "is")
+    limit = quotes.end(start, pos)
     phrase = False
     if matcher.id_before(norm, start):
-        ext: Extracted = extract_after_id(norm, text, pos, particles=particles)
+        ext: Extracted = extract_after_id(norm, text, pos, particles=particles, limit=limit)
     elif info.phrase and kind == "symbol" and _starts_japanese(norm, pos):
-        ext = extract_phrase(norm, pos)
+        ext = extract_phrase(norm, pos, limit=limit)
         phrase = True
     else:
-        ext = extract_value(norm, text, pos, particles=particles)
+        ext = extract_value(norm, text, pos, particles=particles, limit=limit)
     # `**Token Usage**:` のように、閉じの直後に続くコロンも値の外に置く。
     bold_tail = (
         _BOLD_TAIL_RE.search(norm, ext.start, ext.end)
@@ -667,6 +695,9 @@ def _read(
             reason = Reason.GLUED_WEAK
         if reason is not None:
             result.reason = reason
+            if reason is Reason.NOT_VALUE_LIKE and len(value) > DETECT_MAX:
+                # 長すぎる候補は、後ろの項目まで含むことがある。中のラベルも探す
+                next_pos = end
             return result, next_pos
         conf = confidence(value, strong_separator=strong_separator, low_label=info.low)
     rule = SECRET_RULE if info.secret else PASSWORD_RULE
@@ -743,11 +774,14 @@ def scan(unit: Unit, labels: Labels) -> list[LabelResult]:
     arns = arn_spans(norm, "secretsmanager")
     arn_starts = [s for s, _ in arns]
     bold_positions = _bold_transitions(norm)
+    quotes = _Quotes(norm)
     results: list[LabelResult] = []
 
     def read(label: Label) -> tuple[LabelResult | None, int]:
         start, end, info, glued = label
-        return _read(unit, matcher, info, glued, start, end, urls, url_starts, bold_positions)
+        return _read(
+            unit, matcher, info, glued, start, end, urls, url_starts, bold_positions, quotes
+        )
 
     def within(start: int, limit: int) -> list[LabelResult]:
         """[start, limit) だけを切り出して読んだ結果。"""

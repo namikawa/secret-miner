@@ -549,3 +549,50 @@ def test_unclosed_pair_value_quotes_scale_linearly():
     small = measure(100_000, 3)
     large = measure(1_000_000, 2)
     assert large <= small * RATIO_LIMIT, (small, large)
+
+
+def test_dense_quoted_labels_scale_linearly():
+    value = FakeFactory(499).mixed(12)
+    piece = f'{{"note":"PW: {value}","host":"db01"}},'
+
+    def measure(length, repeats):
+        count = length // len(piece)
+        unit = Unit((piece * (count + 1))[:length], "log.txt", "text")
+        best = float("inf")
+        for _ in range(repeats):
+            started = time.process_time()
+            found = label.detect(unit, LABELS)
+            best = min(best, time.process_time() - started)
+            assert sum(h.value == value for h in found) >= count
+        return best
+
+    small = measure(100_000, 3)
+    large = measure(1_000_000, 2)
+    print(f"引用符とラベルの多い 1 行: 10 万字 {small:.3f} 秒 / 100 万字 {large:.3f} 秒")
+    assert large <= small * RATIO_LIMIT, (small, large)
+
+
+def test_sparse_quoted_labels_do_not_keep_all_quotes():
+    import tracemalloc
+
+    value = FakeFactory(500).mixed(12)
+    piece = '{"msg":"request done","host":"db01"},'
+    tail = f'{{"note":"PW {value}","host":"db01"}}'
+
+    def peak(length):
+        text = "[" + piece * (length // len(piece)) + tail + "]"
+        unit = Unit(text, "log.txt", "text")
+        # 入力と正規化した写しは、測定を始める前に用意する。
+        tracemalloc.start()
+        try:
+            found = label.detect(unit, LABELS)
+            _, maximum = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert [h.value for h in found] == [value]
+        return maximum
+
+    assert label.detect(Unit(tail, "log.txt", "text"), LABELS)
+    small, large = peak(100_000), peak(1_000_000)
+    print(f"ラベルが少ない 1 行のメモリの山: 10 万字 {small:,} bytes / 100 万字 {large:,} bytes")
+    assert large <= small * 2, (small, large)
