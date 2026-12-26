@@ -17,6 +17,7 @@ import re
 import pytest
 from fakes import FakeFactory, fullwidth
 
+from secret_miner import cli
 from secret_miner.detectors import Hit, known
 from secret_miner.filters import merge_contained, merge_hits
 from secret_miner.rules import (
@@ -24,6 +25,7 @@ from secret_miner.rules import (
     Rule,
     RuleFileError,
     load_known_rules,
+    load_labels,
     parse_example,
     parse_rules,
     unsupported_syntax,
@@ -481,7 +483,7 @@ def test_aws_labeled_secret_is_high_and_merges_with_pair():
 
 
 # ---------------------------------------------------------------------------
-# 既知形式どうしの重なり
+# 検出区間の重なり
 
 
 def test_contained_value_is_merged_into_the_longer():
@@ -494,6 +496,48 @@ def test_contained_value_is_merged_into_the_longer():
     assert hit.rule.id == "google-chat-webhook-url"
     assert hit.rule_ids == ["google-chat-webhook-url", "google-api-key"]
     assert hit.confidence == "high"
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        pytest.param(
+            '接続文字列: "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey={v};'
+            'EndpointSuffix=core.windows.net"',
+            id="connection-string",
+        ),
+        pytest.param(r'{"credentials":"[\"AccountKey={v};\"]"}', id="quoted-array"),
+    ],
+)
+def test_account_key_keeps_its_span_in_wrapped_items(template):
+    value = FakeFactory(15).chars("base64", 86) + "=="
+    text = template.replace("{v}", value)
+    unit = Unit(text, "x.txt", "text")
+    (hit,) = [
+        h for h in merge_hits(cli.detect_unit(unit, RULES, load_labels())) if value in h.value
+    ]
+    start = text.index(value)
+    assert (hit.start, hit.end, hit.value) == (start, start + len(value), value)
+    assert "azure-storage-account-key" in hit.rule_ids
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        pytest.param('{"Secret keys":"{v}"}', id="json-key"),
+        pytest.param("Secret keys:{v}", id="colon"),
+        pytest.param("PW dev/{v}", id="slash"),
+        pytest.param("Secret keys[{v}]", id="bracket"),
+    ],
+)
+def test_known_key_keeps_its_span_when_reading_shorter_label(template):
+    value = FakeFactory(16).aws().value
+    text = template.replace("{v}", value)
+    unit = Unit(text, "x.txt", "text")
+    (hit,) = merge_hits(cli.detect_unit(unit, RULES, load_labels()))
+    start = text.index(value)
+    assert (hit.start, hit.end, hit.value) == (start, start + len(value), value)
+    assert "aws-access-key-id" in hit.rule_ids
 
 
 def _rule(rid: str, confidence: str, show_prefix: int = 0) -> Rule:

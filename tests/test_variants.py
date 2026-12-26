@@ -30,7 +30,15 @@ from dataclasses import dataclass
 
 import pytest
 from fakes import DIGITS, LOWER, FakeFactory, fullwidth
-from test_label import CONTAINERS, FOLLOWING, FOLLOWING_QUOTED, QUOTED_LABELS, STRONG
+from test_label import (
+    CONTAINERS,
+    FOLLOWING,
+    FOLLOWING_QUOTED,
+    QUOTED_LABELS,
+    SPACED_LABEL_POSITIVES,
+    STRONG,
+    WRAPPED_POSITIVES,
+)
 from test_label import POSITIVES as LABEL_POSITIVES
 from test_url import POSITIVES as URL_POSITIVES
 from xlsx_builder import Sheet, write_book
@@ -551,12 +559,14 @@ def test_phrase_length_out_of_bounds(tmp_path, label_word, length, boundary, whe
     assert _phrase_hits(tmp_path, text, where) == []
 
 
-# 構造と近接、直後の包み、包みや入れ物の中のラベル、JSON の文字列の中の JSON の正例は、
-# 文末や包みを追加すると条件が変わるので、指定の 6 変形だけを使う。
+# 構造と近接、直後の包み、包んだ値、包みや入れ物の中のラベル、空白の手前までのラベル、
+# JSON の文字列の中の JSON の正例は、文末や包みを追加すると条件が変わるので、
+# 指定の 6 変形だけを使う。
 def test_structure_variants(tmp_path):
     from test_label import ESCAPED_POSITIVES, IMMEDIATE_POSITIVES
     from test_pair import POSITIVES as PAIR_POSITIVES
     from test_structure import POSITIVES as STRUCTURE_POSITIVES
+    from test_table import WRAPPED_VALUES
 
     pairs = [
         (template.format(v="{v}"), value, conf, rule)
@@ -567,8 +577,11 @@ def test_structure_variants(tmp_path):
         template.format(v=value) for template, value, _, _ in PAIR_POSITIVES
     ]
     positives = STRUCTURE_POSITIVES + IMMEDIATE_POSITIVES + ESCAPED_POSITIVES + QUOTED_LABELS
+    positives += WRAPPED_POSITIVES + SPACED_LABEL_POSITIVES
     quoted = FOLLOWING_QUOTED + CONTAINERS
     positives += [(form, STRONG, conf, rule) for form, _, conf, rule in quoted]
+    wrapped_table = '\n| 項目 | PW |\n|---|---|\n| db | "{v}" |\n'
+    positives += [(wrapped_table, value, "medium", "table-password") for value in WRAPPED_VALUES]
     variants = [ORIGINAL, FULLWIDTH, NBSP_NAME, CRLF, CP932, IN_CSV, IN_XLSX]
     results: Results = {}
     for case in _line_cases(positives, url=False) + pair_cases:

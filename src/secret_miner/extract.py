@@ -163,7 +163,11 @@ _QUOTES = "\"'`"
 
 # `key=value` が続く形での切れ目: `&` か `;` の後ろに `<名前>=` が続くところと、
 # HTML のタグの始まりの `<`。HTML の `&amp;` もクエリの区切りとして読む
-_KV_CUT = r"[&;](?:amp;)?[A-Za-z_][A-Za-z0-9_.\-\[\]]{0,64}=|<[/!A-Za-z]"
+_NEXT_KEY = r"[&;](?:amp;)?[A-Za-z_][A-Za-z0-9_.\-\[\]]{0,64}="
+_KV_CUT = rf"{_NEXT_KEY}|<[/!A-Za-z]"
+# 包みの中に、別の項目かタグがある印。`<` は、タグの形（`<br>`、`</b>`）のときだけ数える。
+# 区切りの記号か開き括弧の直後の `\"` は、中の項目の開き
+_INNER_RE = re.compile(rf"{_NEXT_KEY}|<(?:!--|/?[A-Za-z][A-Za-z0-9:_.-]*/?>)|[:=,(\[{{]\\+[\"'`]")
 
 
 def _run_re(excluded: str) -> re.Pattern[str]:
@@ -176,6 +180,9 @@ def _run_re(excluded: str) -> re.Pattern[str]:
 
 _RUN_RE = _run_re("")
 _WRAPPED_RUN_RE = {closer: _run_re(closer) for closer in {*WRAPPERS.values(), "*"}}
+# 引用符（前のバックスラッシュを含む）か、値の並びを切る文字
+_QUOTE_OR_STOP_RE = re.compile(r"(?<!\\)\\*+[\"'`]|[^!-~]")
+_ASCII_RE = re.compile(r"[!-~]*")
 _SPACES_RE = re.compile(r"[ \t\u00a0]{0,64}")
 _ESCAPED_QUOTE_RE = re.compile(r"\\{1,4096}[\"']")
 
@@ -259,12 +266,34 @@ def _followed(norm: str, end: int, particles: bool) -> bool:
     return False
 
 
+def _closing(norm: str, start: int, end: int, closer: str, escape_count: int) -> int | None:
+    """包みの閉じの位置（前のバックスラッシュを含む）。start から空白でない ASCII の文字だけが
+    続く範囲に無ければ None。
+
+    引用符とバッククォートは、直前に連続するバックスラッシュの数で見分ける。開きの前に
+    バックスラッシュがあれば同じ数のもの、無ければ偶数個のもの（奇数個は値の中の引用符）を閉じとする。
+    """
+    end = min(end, start + MAX_VALUE + 1 + escape_count + len(closer))
+    if closer not in _QUOTES:
+        close = norm.find(closer, start, end)
+        return close if close >= 0 and _ASCII_RE.fullmatch(norm, start, close) else None
+    for mark in _QUOTE_OR_STOP_RE.finditer(norm, start, end):
+        last, slashes = mark.group()[-1], len(mark.group()) - 1
+        if last == closer and (slashes == escape_count if escape_count else slashes % 2 == 0):
+            return mark.end() - 1 - escape_count
+        if last not in _QUOTES:
+            return None
+    return None
+
+
 def extract_value(
     norm: str, text: str, pos: int, *, particles: bool, limit: int | None = None
 ) -> Extracted:
     """pos から始まる値を切り出す（6.3 の 1〜6）。
 
     1. 値を包む記号（「」、『』、引用符、バッククォート、`**`、括弧、【】）を外す。
+       閉じまで空白でない ASCII の文字が続き、中に別の項目（`&<名前>=`、`=\\"` など）や
+       タグが無ければ、その中身の全体を値とする。
        バックスラッシュ付きの引用符は、同数のバックスラッシュが前にある最初の同じ引用符までを
        包みとし、値のエスケープは戻さない
     2. 包みを外した先頭が日本語の文字なら、値は無いとする（MENTION）。伏せ字の記号（`●` など）
@@ -272,7 +301,7 @@ def extract_value(
     3. 空白でない ASCII の文字の並びを値とし、日本語の文字か空白で切る。
        limit があれば、その位置（6.3 の 3 の閉じの引用符）の手前でも切る。
     4. 末尾の、元のデータで全角だった記号と、対応の取れない閉じ括弧・引用符を除く
-    5. `key=value` が続く形では、`&`、`;`、`<` で切る
+    5. `key=value` が続く形では、`&`、`;`、`<` で切る。1 で中身の全体を値としたときは切らない
     6. 単位の語が続けば捨てる。particles が真（区切りが「は」か空白）なら、助詞などが続いても捨てる
     """
     n = len(norm) if limit is None else limit
@@ -315,15 +344,10 @@ def extract_value(
         # 先頭が `key=value` の切れ目（`&x=` など）
         return Extracted(start, start, Reason.NO_VALUE)
     end = match.end()
-    if escape_count:
-        # 各引用符の直前の連続するバックスラッシュを数える。開きと同数の最初の閉じだけを使う。
-        slashes = 0
-        for at in range(start, end):
-            char = norm[at]
-            if char == closer and slashes == escape_count:
-                end = at - escape_count
-                break
-            slashes = slashes + 1 if char == "\\" else 0
+    close = _closing(norm, start, n, closer, escape_count) if closer is not None else None
+    # 閉じまでが切れ目より長いときは、中に別の項目やタグが無ければ、閉じまでを値とする
+    if close is not None and (close < end or _INNER_RE.search(norm, start, close) is None):
+        end = close
     if end - start > MAX_VALUE:
         return Extracted(start, end, Reason.TOO_LONG)
     if is_masked(norm[start:end]):

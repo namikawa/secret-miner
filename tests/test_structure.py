@@ -38,6 +38,8 @@ NEXTLINE_POSITIVES = [
     ("Access Token Secret\n{v}", STRONG, "medium", SECRET),
     ("ID/PW\nalice\n{v}", STRONG, "medium", NEXT),
     ("PW\n{v}", WEAK, "low", NEXT),
+    ('PW\n"{v}"', STRONG[:2] + "<cd" + STRONG[2:], "medium", NEXT),
+    ('PW\n"{v}"', STRONG[:2] + r"\"" + STRONG[2:], "medium", NEXT),
 ]
 POSITIVES = PROXIMITY_POSITIVES + NEXTLINE_POSITIVES
 

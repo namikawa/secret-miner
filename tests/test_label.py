@@ -893,6 +893,174 @@ def test_label_and_value_in_quote(unit_of, where, template, value, conf, rule_id
     assert found == [(start, start + len(value), conf, [rule_id])]
 
 
+WITH_LESS_THAN = STRONG[:2] + "<cd" + STRONG[2:]
+WRAPPED_POSITIVES = [
+    ('{"password":"{v}"}', STRONG[:2] + r"\"" + STRONG[2:], "high", PW),
+    ('{"password":"{v}"}', WITH_LESS_THAN, "high", PW),
+    ('{"password":"{v}"}', STRONG + "<cd" + STRONG2, "high", PW),
+    ("PW: `{v}`", WITH_LESS_THAN, "high", PW),
+    ("PW: 「{v}」", WITH_LESS_THAN, "high", PW),
+    ("PW: 『{v}』", WITH_LESS_THAN, "high", PW),
+    ("PW: **{v}**", STRONG[:2] + "*" + STRONG[2:], "high", PW),
+    ("PW: '{v}'", STRONG[:2] + "\\" * 3 + "'" + STRONG[2:], "high", PW),
+    ("PW: `{v}`", STRONG[:2] + r"\`" + STRONG[2:], "high", PW),
+    ('{"password":"{v}","host":"db01"}', WITH_LESS_THAN + "\\\\", "high", PW),
+    ("PW: ({v})", WITH_LESS_THAN, "high", PW),
+    ("PW: [{v}]", WITH_LESS_THAN, "high", PW),
+    ("PW: 【{v}】", WITH_LESS_THAN, "high", PW),
+    (r'{"m":"{\"password\":\"{v}\",\"host\":\"db01\"}"}', WITH_LESS_THAN, "high", PW),
+    (
+        r'{"m":"{\"password\":\"{v}\",\"host\":\"db01\"}"}',
+        STRONG[:2] + r'<cd\\"' + STRONG[2:],
+        "high",
+        PW,
+    ),
+]
+SPACED_LABEL_POSITIVES = [
+    ("PW {v}", "d" + STRONG, "medium", PW),
+    ("PASS {v}", "word" + STRONG, "medium", PW),
+    ("Pass {v}", "code" + STRONG, "medium", PW),
+    ("Secret {v}", "key" + STRONG, "medium", SECRET),
+    ("P W {v}", "d" + STRONG, "medium", PW),
+    ('{"note":"PW {v}","host":"db01"}', "d" + STRONG, "medium", PW),
+    (r'{"m":"{\"note\":\"PW {v}\",\"host\":\"db01\"}"}', "d" + STRONG, "medium", PW),
+]
+
+
+@pytest.mark.parametrize("where", ["text", "csv"])
+@pytest.mark.parametrize("template,value,conf,rule_id", WRAPPED_POSITIVES + SPACED_LABEL_POSITIVES)
+def test_wrapped_value_or_shorter_label(unit_of, where, template, value, conf, rule_id):
+    text = template.replace("{v}", value)
+    (hit,) = label.detect(unit_of(text, where), LABELS)
+    start = text.index(value)
+    assert (hit.start, hit.end, hit.confidence, hit.rule_ids) == (
+        start,
+        start + len(value),
+        conf,
+        [rule_id],
+    )
+
+
+@pytest.mark.parametrize("space", ["\u3000", "\u00a0"], ids=["fullwidth", "nbsp"])
+def test_shorter_label_with_non_ascii_space(space):
+    value = "d" + STRONG
+    assert label_values(f"PW{space}{value}") == [value]
+
+
+@pytest.mark.parametrize(
+    "template", ["PWD {v}", "Pass word: {v}", "Secret key: {v}", "パス ワード: {v}"]
+)
+def test_spaced_label_keeps_longer_match(template):
+    text = template.format(v=STRONG)
+    (result,) = label.scan(text_unit(text), LABELS)
+    assert text[: result.end] == template.removesuffix("{v}").rstrip(": ")
+    assert result.hit is not None and result.hit.value == STRONG
+
+
+@pytest.mark.parametrize("text", ["PW details", "Pass wording", "Secret keys"])
+def test_shorter_label_does_not_pick_up_prose(text):
+    assert label_values(text) == []
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        pytest.param("PW DB_PASSWORD {v}", id="identifier"),
+        pytest.param("PW docs,token={v}", id="comma"),
+        pytest.param("PW docs,token= {v}", id="comma-with-space"),
+        pytest.param("PW dev/pass:{v}を使う", id="slash"),
+        pytest.param("token: PW dev/pass:{v}を使う", id="slash-after-label"),
+        pytest.param(f"PW d{STRONG2},token {{v}}", id="space-after-token"),
+        pytest.param("PW docs：{v}、token：{v}", id="fullwidth-delimiters"),
+        pytest.param('{"Secret keys":{"host":"${DB_HOST}","api_key":"{v}"}}', id="nested-json"),
+        pytest.param('{"PW date":null,"password":"{v}"}', id="json-null"),
+        pytest.param(
+            '{"PW date":"2026-12-01","password":"{v}","blob":"{long}"}', id="json-long-blob"
+        ),
+    ],
+)
+def test_shorter_label_preserves_following_label(template):
+    text = template.replace("{v}", STRONG)
+    if "{long}" in text:
+        text = text.replace("{long}", FakeFactory(34).chars("alnum", 4200))
+    assert label_values(text) == [STRONG]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("PW dev/prod", id="path"),
+        pytest.param(f"PW d{STRONG[:4]}/{STRONG[4:]}", id="slash-in-value"),
+        pytest.param(f"PW docs：{STRONG}", id="fullwidth-colon"),
+        pytest.param(f"PW docs({STRONG})", id="parentheses"),
+        pytest.param(f'{{"Secret keys":"{STRONG}"}}', id="json-key"),
+    ],
+)
+def test_shorter_label_rejects_value_with_separator(text):
+    assert label_values(text) == []
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        pytest.param('PW: "{v} tail"', id="space-before-close"),
+        pytest.param('PW: "{v}注記"', id="japanese-before-close"),
+        pytest.param('PW: "{v}', id="missing-close"),
+        pytest.param(r"PW: \"{v}", id="missing-escaped-close"),
+        pytest.param("PW: {v}", id="no-wrapper"),
+    ],
+)
+def test_value_without_contiguous_wrapper_keeps_cut(template):
+    assert label_values(template.format(v=STRONG + "<cd34")) == [STRONG]
+
+
+@pytest.mark.parametrize(
+    "text", ['PW: "***<redacted>***"', r"PW: \"***<redacted>***\""], ids=["plain", "escaped"]
+)
+def test_wrapped_value_remains_masked_before_cut(text):
+    assert reasons(text) == [Reason.MASKED]
+    assert label_values(text) == []
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        pytest.param('credentials: "user=alice;password={v}"', id="semicolon"),
+        pytest.param(
+            '{"接続文字列":"Server=db01;Uid=sa;Pwd={v};Database=app"}', id="connection-string"
+        ),
+        pytest.param('password: "/reset?user=alice&password={v}"', id="query"),
+        pytest.param('{"password":"${PW}&token={v}"}', id="variable-before-query"),
+        pytest.param('{"password":"<name>&amp;token={v}"}', id="html-entity"),
+        pytest.param(r'credentials: "user=alice\&password={v}"', id="backslash-before-query"),
+        pytest.param("認証情報: 【ID=alice;PW={v}】", id="bracket"),
+        pytest.param("認証情報: `user=alice&token={v}`", id="backtick"),
+        pytest.param(r'{"m":"{\"credentials\":\"user=alice;password={v}\"}"}', id="escaped-query"),
+        pytest.param('{"credentials":"ID:alice<br>PW:{v}"}', id="tag-before-label"),
+        pytest.param('{"password":"{v}<br>"}', id="opening-tag"),
+        pytest.param("PW: 「{v}</b>」", id="closing-tag"),
+        pytest.param(r'{"m":"{\"password\":\"{v}<br/>\"}"}', id="escaped-self-closing-tag"),
+        pytest.param(r'{"credentials":"user=\"alice\",password=\"{v}\""}', id="quoted-assignment"),
+        pytest.param(r'{"credentials":"user=\"${USER}\",password=\"{v}\""}', id="quoted-variable"),
+        pytest.param(r'credentials: "user:\"alice\",password:\"{v}\""', id="quoted-colon"),
+        pytest.param(
+            r'{"secret":"prod:{\"password\":\"{v}\",\"host\":\"${HOST}\"}"}',
+            id="quoted-nested-object",
+        ),
+        pytest.param(r'{"credentials":"[\"user=${USER}\",\"password={v}\"]"}', id="quoted-array"),
+        pytest.param(r'{"m":"{\"PW\":\"<br>Ab<cd,token={v}\"}"}', id="tag-in-escaped-wrapper"),
+        pytest.param('PW: "{v}<x-' + "a" * 64 + '>"', id="long-tag"),
+    ],
+)
+def test_value_in_wrapped_composite_keeps_its_span(template):
+    text = template.replace("{v}", STRONG)
+    start = text.index(STRONG)
+    found = [hit for hit in hits(text_unit(text)) if STRONG in hit.value]
+    assert [(hit.start, hit.end, hit.value) for hit in found] == [
+        (start, start + len(STRONG), STRONG)
+    ]
+
+
 @pytest.mark.parametrize(
     "content",
     [
